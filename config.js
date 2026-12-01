@@ -4,4 +4,4 @@
 window.DRIVE_API_KEY = '';
 
 // (Tuỳ chọn) OAuth Client ID để nút "Đăng nhập Google" chạy ngay trên mọi máy (không bí mật).
-window.GOOGLE_CLIENT_ID = '';
+window.GOOGLE_CLIENT_ID = '413305255937-d625ap2i0v98jhbu1fmb7orti87vo3gr.apps.googleusercontent.com';
