@@ -4,11 +4,13 @@
   const API = 'https://www.googleapis.com/drive/v3/files';
   const FOLDER = 'application/vnd.google-apps.folder';
   const SHORTCUT = 'application/vnd.google-apps.shortcut';
-  const LIST_FIELDS = 'nextPageToken,files(id,name,mimeType,size,modifiedTime,thumbnailLink,hasThumbnail,iconLink,resourceKey,shortcutDetails(targetId,targetMimeType,targetResourceKey))';
-  // Ảnh xem trước trên ô thư mục: dò tối đa 3 tầng con, ~10 lần gọi API mỗi thư mục.
-  const PREVIEW = { max: 12, depth: 3, calls: 10 };
+  const LIST_FIELDS = 'nextPageToken,files(id,name,mimeType,size,modifiedTime,thumbnailLink,hasThumbnail,iconLink,resourceKey,parents,shortcutDetails(targetId,targetMimeType,targetResourceKey))';
+  // Ảnh xem trước trên ô thư mục: dò tối đa 3 tầng con, tối đa 30 thư mục con mỗi ô.
+  const PREVIEW = { max: 12, depth: 3, calls: 30 };
   // "Xem nhanh": dò kỹ hơn để lấy hết ảnh trong thư mục.
-  const FULL = { max: 500, depth: 6, calls: 80 };
+  const FULL = { max: 500, depth: 6, calls: 400 };
+  // Số thư mục gộp chung vào một lần gọi API.
+  const BATCH_PARENTS = 40;
   const CACHE_TTL = 24 * 3600e3;
   const CACHE_PREFIX = 'dp_pv:';
   const collator = new Intl.Collator('vi', { numeric: true, sensitivity: 'base' });
@@ -84,7 +86,7 @@
     };
     return fn => new Promise((res, rej) => { q.push({ fn, res, rej }); next(); });
   }
-  const limit = limiter(5);
+  const limit = limiter(6);
 
   // ---------- state ----------
   const state = {
@@ -194,8 +196,66 @@
     return f;
   }
 
+  // Gộp các yêu cầu "liệt kê thư mục" phát sinh cùng lúc thành một truy vấn
+  // ('a' in parents or 'b' in parents or …) — nhanh hơn nhiều so với gọi từng thư mục.
+  const batchQueue = [];
+  let batchTimer = null;
+  const abortErr = () => new DOMException('aborted', 'AbortError');
+  function batchedList(id, signal) {
+    return new Promise((res, rej) => {
+      batchQueue.push({ id, res, rej, signal });
+      if (!batchTimer) batchTimer = setTimeout(flushBatch, 12);
+    });
+  }
+  function flushBatch() {
+    batchTimer = null;
+    const live = batchQueue.splice(0).filter(r => {
+      if (r.signal && r.signal.aborted) { r.rej(abortErr()); return false; }
+      return true;
+    });
+    for (let i = 0; i < live.length; i += BATCH_PARENTS) runBatch(live.slice(i, i + BATCH_PARENTS));
+  }
+  async function fetchMany(ids) {
+    const by = new Map(ids.map(i => [i, []]));
+    let pageToken = '';
+    do {
+      const params = {
+        q: `(${ids.map(i => `'${i}' in parents`).join(' or ')}) and trashed = false`,
+        fields: LIST_FIELDS, pageSize: 1000, includeItemsFromAllDrives: true, orderBy: 'folder,name_natural',
+      };
+      if (pageToken) params.pageToken = pageToken;
+      const r = await api('', params, { queued: true });
+      for (const raw of r.files || []) {
+        const f = norm(raw);
+        for (const p of raw.parents || []) if (by.has(p)) by.get(p).push(f);
+      }
+      pageToken = r.nextPageToken || '';
+    } while (pageToken);
+    return by;
+  }
+  async function runBatch(reqs, ids = [...new Set(reqs.map(r => r.id))]) {
+    try {
+      const by = await fetchMany(ids);
+      reqs.forEach(r => r.res(by.get(r.id)));
+    } catch (e) {
+      // Truy vấn quá dài/phức tạp: chia đôi rồi thử lại.
+      if (e.code === 400 && ids.length > 1) {
+        const half = Math.ceil(ids.length / 2);
+        const a = new Set(ids.slice(0, half));
+        runBatch(reqs.filter(r => a.has(r.id)), ids.slice(0, half));
+        runBatch(reqs.filter(r => !a.has(r.id)), ids.slice(half));
+      } else reqs.forEach(r => r.rej(e));
+    }
+  }
+
   function listChildren(id, opts = {}) {
     if (listCache.has(id)) return listCache.get(id);
+    if (opts.batch && !(id in SPECIAL)) {
+      const p = batchedList(id, opts.signal);
+      listCache.set(id, p);
+      p.catch(() => { if (listCache.get(id) === p) listCache.delete(id); });
+      return p;
+    }
     const p = (async () => {
       const out = [];
       let pageToken = '';
@@ -232,29 +292,44 @@
   }
   const slim = (f, p) => ({ id: f.id, name: f.name, t: f.thumbnailLink || '', p, v: (f.mimeType || '').startsWith('video/') ? 1 : 0 });
 
-  // Duyệt theo chiều rộng: tìm ảnh ở thư mục hiện tại trước, rồi tới thư mục con.
+  // Duyệt theo từng tầng: tìm ảnh ở thư mục hiện tại trước, rồi cả tầng thư mục con
+  // cùng lúc (các yêu cầu được gộp thành vài lần gọi API).
   async function findImages(rootId, lim, opts) {
+    const o = { ...opts, batch: true };
     const images = []; const exts = {};
-    let folders = 0, files = 0, calls = 0;
-    const queue = [{ id: rootId, depth: 0, path: '' }];
-    while (queue.length && images.length < lim.max && calls < lim.calls) {
-      const n = queue.shift(); calls++;
-      let kids;
-      try { kids = await listChildren(n.id, opts); }
-      catch (e) { if (n.depth === 0 || isAbort(e) || e.code === 'nokey') throw e; continue; }
-      const subs = [];
-      for (const f of kids) {
-        if (f.mimeType === FOLDER) { subs.push(f); if (n.depth === 0) folders++; continue; }
-        if (n.depth === 0) files++;
-        if (isVisual(f)) { if (images.length < lim.max) images.push(slim(f, n.path)); }
-        else if (n.depth === 0) { const x = extOf(f.name); exts[x] = (exts[x] || 0) + 1; }
-      }
-      if (n.depth < lim.depth) {
+    let folders = 0, files = 0, calls = 0, depth = 0;
+    let level = [{ id: rootId, path: '' }];
+    let leftover = false;
+    while (level.length && images.length < lim.max && calls < lim.calls) {
+      const take = level.slice(0, lim.calls - calls);
+      if (take.length < level.length) leftover = true;
+      calls += take.length;
+      const results = await Promise.all(take.map(n => listChildren(n.id, o).catch(e => e)));
+      const next = [];
+      take.forEach((n, i) => {
+        const kids = results[i];
+        if (kids instanceof Error) {
+          if (depth === 0 || isAbort(kids) || kids.code === 'nokey') throw kids;
+          return;
+        }
+        const subs = [];
+        for (const f of kids) {
+          if (f.mimeType === FOLDER) { subs.push(f); if (depth === 0) folders++; continue; }
+          if (depth === 0) files++;
+          if (isVisual(f)) { if (images.length < lim.max) images.push(slim(f, n.path)); }
+          else if (depth === 0) { const x = extOf(f.name); exts[x] = (exts[x] || 0) + 1; }
+        }
         subs.sort((a, b) => prio(a.name) - prio(b.name) || collator.compare(a.name, b.name));
-        for (const s of subs) queue.push({ id: s.id, depth: n.depth + 1, path: n.path ? `${n.path} / ${s.name}` : s.name });
-      }
+        for (const s of subs) next.push({ id: s.id, path: n.path ? `${n.path} / ${s.name}` : s.name, pr: prio(s.name) });
+      });
+      depth++;
+      if (depth > lim.depth) { if (next.length) leftover = true; break; }
+      // Thư mục kiểu Preview/Render được dò trước.
+      next.sort((a, b) => a.pr - b.pr);
+      level = next;
     }
-    return { images, exts, folders, files, truncated: images.length >= lim.max || queue.length > 0 };
+    if (level.length && calls >= lim.calls) leftover = true;
+    return { images, exts, folders, files, truncated: images.length >= lim.max || leftover };
   }
 
   // Kết quả khi đăng nhập và khi dùng API key được lưu riêng (quyền xem khác nhau).
@@ -483,7 +558,7 @@
     if (io) io.disconnect();
     io = new IntersectionObserver(entries => {
       for (const en of entries) if (en.isIntersecting) { io.unobserve(en.target); loadPreview(en.target); }
-    }, { rootMargin: '500px 0px' });
+    }, { rootMargin: '1500px 0px' });
     main.querySelectorAll('.card.folder').forEach(c => {
       if (pvMem.has(c.dataset.id)) fillCard(c, pvMem.get(c.dataset.id)); else io.observe(c);
     });
