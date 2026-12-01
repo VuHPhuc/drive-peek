@@ -44,7 +44,65 @@
     del(k) { try { localStorage.removeItem(k); } catch { /* ignore */ } },
     keys() { try { return Object.keys(localStorage); } catch { return []; } },
   };
-  const getKey = () => store.get('dp_key', '') || (window.DRIVE_API_KEY || '');
+  // API key vault: the key is encrypted (AES-GCM) with a non-extractable CryptoKey kept in
+  // IndexedDB; localStorage only holds ciphertext. The plain key lives in memory only.
+  let memKey = '';
+  const getKey = () => memKey || (window.DRIVE_API_KEY || '');
+  const hasSavedKey = () => !!store.get('dp_key_enc', null);
+  const vault = {
+    db() {
+      return new Promise((res, rej) => {
+        const r = indexedDB.open('drive-peek', 1);
+        r.onupgradeneeded = () => r.result.createObjectStore('kv');
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+    },
+    async idb(mode, fn) {
+      const db = await this.db();
+      return new Promise((res, rej) => {
+        const tx = db.transaction('kv', mode);
+        const req = fn(tx.objectStore('kv'));
+        tx.oncomplete = () => { db.close(); res(req && req.result); };
+        tx.onerror = tx.onabort = () => { db.close(); rej(tx.error); };
+      });
+    },
+    async cryptoKey(create) {
+      let k = await this.idb('readonly', s => s.get('ck'));
+      if (!k && create) {
+        k = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+        await this.idb('readwrite', s => s.put(k, 'ck'));
+      }
+      return k;
+    },
+    b64: buf => btoa(String.fromCharCode(...new Uint8Array(buf))),
+    unb64: s => Uint8Array.from(atob(s), c => c.charCodeAt(0)),
+    async save(plain) {
+      memKey = plain;
+      try {
+        const k = await this.cryptoKey(true);
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, new TextEncoder().encode(plain));
+        store.set('dp_key_enc', { iv: this.b64(iv), ct: this.b64(ct) });
+      } catch { store.del('dp_key_enc'); } // no IndexedDB/WebCrypto: keep in memory for this tab only
+    },
+    async load() {
+      const legacy = store.get('dp_key', ''); // old versions stored the key in plain text
+      if (legacy) { store.del('dp_key'); await this.save(legacy); return; }
+      const enc = store.get('dp_key_enc', null);
+      if (!enc) return;
+      try {
+        const k = await this.cryptoKey(false);
+        const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: this.unb64(enc.iv) }, k, this.unb64(enc.ct));
+        memKey = new TextDecoder().decode(pt);
+      } catch { store.del('dp_key_enc'); }
+    },
+    async clear() {
+      memKey = '';
+      store.del('dp_key_enc'); store.del('dp_key');
+      try { await this.idb('readwrite', s => s.delete('ck')); } catch { /* ignore */ }
+    },
+  };
   const getClientId = () => store.get('dp_client', '') || (window.GOOGLE_CLIENT_ID || '');
   const SPECIAL = { root: 'Drive của tôi', shared: 'Được chia sẻ với tôi' };
   const isId = x => /^[\w-]{10,}$/.test(x) || x in SPECIAL;
@@ -738,10 +796,15 @@
   // ---------- settings ----------
   const dlg = $('#settingsDlg');
   function openSettings() {
-    $('#keyInput').value = store.get('dp_key', '') || '';
+    $('#keyInput').value = ''; // never put the saved key back on screen
+    $('#keyInput').type = 'password';
     $('#clientInput').value = store.get('dp_client', '') || '';
     $('#clientInput').placeholder = window.GOOGLE_CLIENT_ID ? 'Đang dùng Client ID trong config.js' : '…apps.googleusercontent.com';
-    $('#keyInput').placeholder = window.DRIVE_API_KEY ? 'Đang dùng key trong config.js' : 'AIza…';
+    const saved = !!memKey;
+    $('#keyInput').placeholder = saved ? `Đã lưu key ••••${memKey.slice(-4)} (mã hoá) — để trống để giữ nguyên` : 'AIza…';
+    $('#keyStatus').hidden = !saved;
+    $('#delKeyBtn').hidden = !saved;
+    $('#delKeyBtn').textContent = 'Xoá key';
     const origin = location.protocol.startsWith('http') ? location.origin : 'https://<tên>.github.io';
     $('#refHint').textContent = origin + '/*';
     $('#originHint').textContent = origin;
@@ -749,15 +812,27 @@
     $('#signOutBtn').textContent = auth.email ? `Đăng xuất ${auth.email}` : 'Đăng xuất Google';
     dlg.showModal();
   }
-  dlg.addEventListener('close', () => {
-    if (dlg.returnValue !== 'save') return;
+  dlg.addEventListener('close', async () => {
     const v = $('#keyInput').value.trim();
-    if (v) store.set('dp_key', v); else store.del('dp_key');
+    $('#keyInput').value = '';
+    if (dlg.returnValue !== 'save') return;
+    if (v && v !== memKey) await vault.save(v);
     const c = $('#clientInput').value.trim();
     if (c) store.set('dp_client', c); else store.del('dp_client');
     if (getClientId()) loadGsi().catch(() => {});
     resetData(); updateAuthUi(); route();
   });
+  $('#delKeyBtn').onclick = async () => {
+    await vault.clear();
+    $('#keyInput').placeholder = 'AIza…';
+    $('#keyStatus').hidden = true;
+    $('#delKeyBtn').textContent = 'Đã xoá ✓';
+    resetData(); updateAuthUi();
+  };
+  $('#toggleKeyBtn').onclick = () => {
+    const i = $('#keyInput');
+    i.type = i.type === 'password' ? 'text' : 'password';
+  };
   $('#clearCacheBtn').onclick = () => { clearCache(); $('#clearCacheBtn').textContent = 'Đã xoá ✓'; };
   $('#signOutBtn').onclick = () => { dlg.close(); signOut(); };
   $('#settingsBtn').onclick = openSettings;
@@ -786,6 +861,5 @@
   $('#sizeRange').addEventListener('input', e => { applySize(e.target.value); store.set('dp_size', +e.target.value); });
 
   window.addEventListener('hashchange', route);
-  updateKeyBtn();
-  route();
+  vault.load().catch(() => {}).finally(() => { updateKeyBtn(); route(); });
 })();

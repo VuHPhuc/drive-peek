@@ -60,8 +60,13 @@
       <p class="hint">Lần đầu Google sẽ báo “ứng dụng chưa được xác minh” — vì đây là app của chính bạn: bấm <b>Tiếp tục</b>. Trang chỉ xin quyền <b>đọc</b> Drive, mọi thứ chạy trong trình duyệt của bạn.</p>
     </details>
     <label for="keyInput" style="margin-top:10px">Google API key <small>(xem thư mục chia sẻ công khai khi chưa đăng nhập)</small></label>
-    <input id="keyInput" placeholder="AIza…" spellcheck="false">
-    <p class="hint">Key và Client ID chỉ lưu trong trình duyệt này.</p>
+    <div class="keyrow">
+      <input id="keyInput" type="password" placeholder="AIza…" spellcheck="false" autocomplete="off" data-lpignore="true">
+      <button type="button" id="toggleKeyBtn" class="ghost-btn" title="Hiện/ẩn chữ đang gõ">👁</button>
+      <button type="button" id="delKeyBtn" class="ghost-btn" hidden>Xoá key</button>
+    </div>
+    <p class="hint" id="keyStatus" hidden>🔒 Key đã được mã hoá trong trình duyệt này và không hiển thị lại. Muốn đổi thì dán key mới.</p>
+    <p class="hint">Khi đã đăng nhập Google, trang dùng tài khoản của bạn và <b>không cần</b> API key — bạn có thể xoá key.</p>
     <details>
       <summary>Cách lấy API key (miễn phí, ~3 phút)</summary>
       <ol>

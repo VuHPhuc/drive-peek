@@ -216,6 +216,9 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 .dlg h2 { margin: 0 0 8px; font-weight: 500; font-size: 22px; }
 .dlg label { font-weight: 500; }
 .dlg input { height: 42px; border: 1px solid var(--line); border-radius: 10px; padding: 0 12px; background: var(--bg); font-family: ui-monospace, Consolas, monospace; }
+.keyrow { display: flex; gap: 6px; }
+.keyrow input { flex: 1; min-width: 0; }
+.keyrow .ghost-btn { height: 42px; flex: none; }
 .dlg .hint { color: var(--muted); font-size: 13px; margin: 2px 0; }
 .dlg details { background: var(--card); border-radius: 12px; padding: 10px 14px; margin-top: 6px; }
 .dlg summary { cursor: pointer; font-weight: 500; }
