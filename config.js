@@ -2,3 +2,6 @@
 // không phải nhập trong ⚙. Nhớ giới hạn key theo website (github.io của bạn) + chỉ Google Drive API.
 // Để trống thì mỗi người tự nhập key trong ⚙ (lưu ở trình duyệt).
 window.DRIVE_API_KEY = '';
+
+// (Tuỳ chọn) OAuth Client ID để nút "Đăng nhập Google" chạy ngay trên mọi máy (không bí mật).
+window.GOOGLE_CLIENT_ID = '';

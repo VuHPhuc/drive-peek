@@ -43,7 +43,11 @@
     keys() { try { return Object.keys(localStorage); } catch { return []; } },
   };
   const getKey = () => store.get('dp_key', '') || (window.DRIVE_API_KEY || '');
-  const driveFolderUrl = id => `https://drive.google.com/drive/folders/${id}`;
+  const getClientId = () => store.get('dp_client', '') || (window.GOOGLE_CLIENT_ID || '');
+  const SPECIAL = { root: 'Drive của tôi', shared: 'Được chia sẻ với tôi' };
+  const isId = x => /^[\w-]{10,}$/.test(x) || x in SPECIAL;
+  const driveFolderUrl = id => id === 'root' ? 'https://drive.google.com/drive/my-drive'
+    : id === 'shared' ? 'https://drive.google.com/drive/shared-with-me' : `https://drive.google.com/drive/folders/${id}`;
   const driveFileUrl = id => `https://drive.google.com/file/d/${id}/view`;
   const isVisual = f => (f.mimeType || '').startsWith('image/') || (f.hasThumbnail && (f.mimeType || '').startsWith('video/'));
   const extOf = name => { const m = /\.([a-z0-9]{1,6})$/i.exec(name || ''); return m ? m[1].toUpperCase() : 'KHÁC'; };
@@ -56,8 +60,10 @@
 
   function errText(e) {
     if (!e) return 'Lỗi không rõ';
-    if (e.code === 'nokey') return 'Chưa có Google API key. Bấm ⚙ để nhập.';
+    if (e.code === 'nokey') return 'Chưa có Google API key hoặc chưa đăng nhập Google. Bấm ⚙ để cài đặt.';
+    if (e.code === 401 || e.code === 'expired') return 'Phiên đăng nhập Google đã hết hạn — bấm "Đăng nhập Google" lại.';
     const m = (e.message || '') + ' ' + e.reason;
+    if (e.code === 404 && !signedIn()) return 'Không mở được thư mục này: thư mục đang riêng tư (chưa chia sẻ "Bất kỳ ai có đường liên kết") hoặc link sai. Nếu đây là Drive của bạn, hãy bấm "Đăng nhập Google".';
     if (/API key not valid|keyInvalid/i.test(m)) return 'API key không hợp lệ. Kiểm tra lại trong ⚙.';
     if (/referer|referrer/i.test(m)) return `API key đang chặn trang này. Thêm ${location.origin}/* vào "Website restrictions" của key.`;
     if (/accessNotConfigured|SERVICE_DISABLED|has not been used|is disabled/i.test(m)) return 'Project của API key chưa bật Google Drive API.';
@@ -98,15 +104,67 @@
     if (persist) { const o = store.get('dp_rk', {}); o[id] = rk; store.set('dp_rk', o); }
   }
 
+  // ---------- Đăng nhập Google (để xem Drive riêng) ----------
+  const SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
+  const auth = { token: null, exp: 0, email: '' };
+  { const t = store.get('dp_tok'); if (t && t.exp > Date.now() + 60e3) Object.assign(auth, t); }
+  const signedIn = () => !!auth.token && auth.exp > Date.now() + 30e3;
+  let gsiPromise = null;
+  function loadGsi() {
+    if (window.google && google.accounts && google.accounts.oauth2) return Promise.resolve();
+    return gsiPromise || (gsiPromise = new Promise((res, rej) => {
+      const s = el('script', { src: 'https://accounts.google.com/gsi/client', async: true });
+      s.onload = res;
+      s.onerror = () => { gsiPromise = null; rej(new Error('Không tải được Google Sign-In')); };
+      document.head.append(s);
+    }));
+  }
+  async function signIn() {
+    const cid = getClientId();
+    if (!cid) { openSettings(); flash('Cần nhập OAuth Client ID trong ⚙ trước khi đăng nhập.'); return; }
+    try {
+      await loadGsi();
+      await new Promise((res, rej) => {
+        google.accounts.oauth2.initTokenClient({
+          client_id: cid, scope: SCOPE,
+          callback: r => {
+            if (r.error) return rej(new Error(r.error_description || r.error));
+            auth.token = r.access_token;
+            auth.exp = Date.now() + (Number(r.expires_in || 3600) - 60) * 1000;
+            res();
+          },
+          error_callback: e => rej(new Error(e.type === 'popup_closed' ? 'Đã đóng cửa sổ đăng nhập' : (e.message || e.type))),
+        }).requestAccessToken();
+      });
+      try {
+        const about = await api('', { fields: 'user(emailAddress)' }, { base: 'https://www.googleapis.com/drive/v3/about' });
+        auth.email = (about.user && about.user.emailAddress) || '';
+      } catch { /* không quan trọng */ }
+      store.set('dp_tok', { token: auth.token, exp: auth.exp, email: auth.email });
+      resetData(); updateAuthUi();
+      if (!location.hash.replace(/^#\/?/, '')) go(['root']); else route();
+    } catch (e) { flash('Đăng nhập không thành công: ' + e.message); }
+  }
+  function signOut() {
+    if (auth.token && window.google && google.accounts && google.accounts.oauth2) google.accounts.oauth2.revoke(auth.token, () => {});
+    Object.assign(auth, { token: null, exp: 0, email: '' });
+    store.del('dp_tok'); resetData(); updateAuthUi(); go([]);
+  }
+
   // ---------- Drive API ----------
-  async function api(path, params = {}, { signal, queued = false } = {}) {
+  async function api(path, params = {}, { signal, queued = false, base = API } = {}) {
     const run = async () => {
       if (signal && signal.aborted) throw new DOMException('aborted', 'AbortError');
       const key = getKey();
-      if (!key) throw new AppError('nokey');
-      const u = new URL(API + path);
-      for (const [k, v] of Object.entries({ ...params, supportsAllDrives: true, key })) u.searchParams.set(k, v);
       const headers = {};
+      const all = { ...params };
+      if (signedIn()) headers.Authorization = 'Bearer ' + auth.token;
+      else if (auth.token) throw new AppError('expired');
+      else if (key) all.key = key;
+      else throw new AppError('nokey');
+      if (base === API) all.supportsAllDrives = true;
+      const u = new URL(base + path);
+      for (const [k, v] of Object.entries(all)) u.searchParams.set(k, v);
       if (state.rkeys.size) headers['X-Goog-Drive-Resource-Keys'] = [...state.rkeys].slice(-40).map(([i, k]) => `${i}/${k}`).join(',');
       for (let attempt = 0; ; attempt++) {
         const r = await fetch(u, { headers, signal });
@@ -119,6 +177,7 @@
           await sleep(700 * 2 ** attempt + Math.random() * 500);
           continue;
         }
+        if (r.status === 401 && headers.Authorization) { auth.exp = 0; updateAuthUi(); }
         throw new AppError(r.status, err.message, reason);
       }
     };
@@ -141,10 +200,9 @@
       const out = [];
       let pageToken = '';
       do {
-        const params = {
-          q: `'${id}' in parents and trashed = false`,
-          fields: LIST_FIELDS, pageSize: 1000, includeItemsFromAllDrives: true, orderBy: 'folder,name_natural',
-        };
+        const params = id === 'shared'
+          ? { q: 'sharedWithMe = true and trashed = false', fields: LIST_FIELDS, pageSize: 1000, includeItemsFromAllDrives: true }
+          : { q: `'${id}' in parents and trashed = false`, fields: LIST_FIELDS, pageSize: 1000, includeItemsFromAllDrives: true, orderBy: 'folder,name_natural' };
         if (pageToken) params.pageToken = pageToken;
         const r = await api('', params, opts);
         out.push(...(r.files || []).map(norm));
@@ -159,7 +217,8 @@
 
   function getMeta(id) {
     if (metaCache.has(id)) return metaCache.get(id);
-    const p = api('/' + id, { fields: 'id,name,mimeType,resourceKey' });
+    const p = id in SPECIAL ? Promise.resolve({ id, name: SPECIAL[id], special: true })
+      : api('/' + id, { fields: 'id,name,mimeType,resourceKey' });
     metaCache.set(id, p);
     p.catch(() => metaCache.delete(id));
     return p;
@@ -198,21 +257,25 @@
     return { images, exts, folders, files, truncated: images.length >= lim.max || queue.length > 0 };
   }
 
+  // Kết quả khi đăng nhập và khi dùng API key được lưu riêng (quyền xem khác nhau).
+  const cacheKey = id => CACHE_PREFIX + (signedIn() ? 'a:' : 'k:') + id;
   function cacheGet(id) {
-    const c = store.get(CACHE_PREFIX + id);
+    const c = store.get(cacheKey(id));
     return c && Date.now() - c.at < CACHE_TTL ? c.v : null;
   }
   function cacheSet(id, v) {
-    if (store.set(CACHE_PREFIX + id, { at: Date.now(), v })) return;
+    const k = cacheKey(id);
+    if (store.set(k, { at: Date.now(), v })) return;
     // Bộ nhớ đầy: xoá bớt cache cũ rồi thử lại.
     const all = store.keys().filter(k => k.startsWith(CACHE_PREFIX))
       .map(k => [k, (store.get(k) || {}).at || 0]).sort((a, b) => a[1] - b[1]);
     all.slice(0, Math.ceil(all.length / 2) + 1).forEach(([k]) => store.del(k));
-    store.set(CACHE_PREFIX + id, { at: Date.now(), v });
+    store.set(k, { at: Date.now(), v });
   }
+  function resetData() { pvMem.clear(); listCache.clear(); metaCache.clear(); }
   function clearCache() {
     store.keys().filter(k => k.startsWith(CACHE_PREFIX)).forEach(k => store.del(k));
-    pvMem.clear(); listCache.clear();
+    resetData();
   }
 
   async function preview(id, opts) {
@@ -247,7 +310,9 @@
     if (!s) return null;
     try {
       const u = new URL(s);
-      const m = u.pathname.match(/\/folders\/([\w-]{10,})/) || u.pathname.match(/\/d\/([\w-]{10,})/);
+      if (/\/my-drive/.test(u.pathname)) return { id: 'root', rk: null };
+      if (/\/shared-with-me/.test(u.pathname)) return { id: 'shared', rk: null };
+      const m =u.pathname.match(/\/folders\/([\w-]{10,})/) || u.pathname.match(/\/d\/([\w-]{10,})/);
       const id = m ? m[1] : u.searchParams.get('id');
       if (id) return { id, rk: u.searchParams.get('resourcekey') };
     } catch { /* not a URL */ }
@@ -265,7 +330,7 @@
   }
 
   function route() {
-    const ids = location.hash.replace(/^#\/?/, '').split('/').filter(x => /^[\w-]{10,}$/.test(x));
+    const ids = location.hash.replace(/^#\/?/, '').split('/').filter(isId);
     closeLightbox();
     if (!ids.length) return renderHome();
     renderFolder(ids);
@@ -286,6 +351,16 @@
       el('div', { class: 'grow' }, el('b', {}, 'Cần Google API key (miễn phí) '), 'để đọc thư mục được chia sẻ. Làm một lần, key lưu trong trình duyệt.'),
       el('button', { class: 'primary-btn', onclick: openSettings }, 'Nhập key'));
   }
+  function loginNotice(text) {
+    return el('div', { class: 'notice' },
+      el('div', { class: 'grow' }, text || [el('b', {}, 'Xem Drive của riêng bạn: '), 'đăng nhập Google (chỉ quyền đọc) để duyệt cả thư mục riêng tư, không cần dán link.']),
+      el('button', { class: 'primary-btn', onclick: signIn }, 'Đăng nhập Google'));
+  }
+  function myDriveTiles() {
+    return el('div', { class: 'tiles' },
+      el('a', { href: '#/root', class: 'tile', html: ICON_FOLDER }, el('b', {}, 'Drive của tôi'), el('small', {}, auth.email || 'Thư mục của bạn')),
+      el('a', { href: '#/shared', class: 'tile', html: '<svg viewBox="0 0 24 24"><path d="M16 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm-8 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0 2c-2.3 0-7 1.2-7 3.5V19h14v-2.5C15 14.2 10.3 13 8 13zm8 0c-.3 0-.6 0-1 .1 1.2.8 2 2 2 3.4V19h6v-2.5c0-2.3-4.7-3.5-7-3.5z"/></svg>' }, el('b', {}, 'Được chia sẻ với tôi'), el('small', {}, 'Thư mục người khác chia sẻ')));
+  }
 
   function renderHome() {
     abortView();
@@ -298,8 +373,10 @@
     main.replaceChildren(el('div', { class: 'hero' },
       el('h1', {}, 'Nhìn trước bên trong thư mục Drive'),
       el('p', {}, 'Dán link thư mục được chia sẻ. Mỗi thư mục con hiện luôn ảnh bên trong — biết ngay folder figure nào là gì mà không cần mở từng cái.'),
+      signedIn() ? myDriveTiles() : null,
       form,
-      getKey() ? null : keyNotice(),
+      signedIn() ? null : loginNotice(auth.token ? [el('b', {}, 'Phiên đăng nhập đã hết hạn. '), 'Đăng nhập lại để tiếp tục xem Drive của bạn.'] : null),
+      getKey() || signedIn() ? null : keyNotice(),
       recent.length ? el('div', { class: 'recent' }, el('h3', {}, 'Mở gần đây'),
         recent.map(r => el('a', { href: '#/' + r.id, html: ICON_FOLDER },
           el('span', {}, r.name || r.id), el('small', {}, new Date(r.at).toLocaleDateString('vi-VN'))))) : null,
@@ -327,7 +404,9 @@
     renderCrumbs(ids, view);
     window.scrollTo(0, 0);
 
-    if (!getKey()) { main.replaceChildren(keyNotice()); return; }
+    if (id in SPECIAL && !signedIn()) { main.replaceChildren(loginNotice()); return; }
+    if (!getKey() && !signedIn()) { main.replaceChildren(loginNotice(), keyNotice()); return; }
+    const metaP = getMeta(id).catch(e => e);
     main.replaceChildren(el('div', { class: 'grid', style: 'margin-top:8px' },
       Array.from({ length: 12 }, () => el('div', { class: 'skeleton' }, el('div', { class: 'shimmer' })))));
 
@@ -338,14 +417,26 @@
         if (state.view !== view) return;
         // Request cũ (từ phần dò ảnh) bị huỷ khi chuyển trang — gọi lại.
         if (isAbort(e) && attempt < 2) { listCache.delete(id); continue; }
-        main.replaceChildren(el('div', { class: 'state error' }, errText(e)),
-          e.code === 'nokey' || /key|referer|configured|disabled/i.test(e.message + e.reason) ? keyNotice() : null);
+        showFolderError(e);
         return;
       }
     }
     if (state.view !== view) return;
+    // Thư mục riêng tư: danh sách con trả về rỗng chứ không báo lỗi — kiểm tra thông tin thư mục.
+    if (!items.length) {
+      const m = await metaP;
+      if (state.view !== view) return;
+      if (m instanceof Error) { showFolderError(m); return; }
+    }
     state.items = items;
     renderGrid();
+  }
+
+  function showFolderError(e) {
+    const authProblem = e.code === 401 || e.code === 'expired' || (e.code === 404 && !signedIn());
+    main.replaceChildren(...[el('div', { class: 'state error' }, errText(e)),
+      authProblem ? loginNotice() : null,
+      e.code === 'nokey' || /key|referer|configured|disabled/i.test(e.message + e.reason) ? keyNotice() : null].filter(Boolean));
   }
 
   async function renderCrumbs(ids, view) {
@@ -356,7 +447,7 @@
       getMeta(cid).then(m => {
         node.textContent = m.name; node.title = m.name;
         if (last && state.view === view) document.title = `${m.name} · Drive Peek`;
-        if (i === 0) {
+        if (i === 0 && !m.special) {
           const recent = store.get('dp_recent', []).filter(r => r.id !== cid);
           recent.unshift({ id: cid, name: m.name, at: Date.now() });
           store.set('dp_recent', recent.slice(0, 12));
@@ -573,21 +664,37 @@
   const dlg = $('#settingsDlg');
   function openSettings() {
     $('#keyInput').value = store.get('dp_key', '') || '';
-    $('#refHint').textContent = location.protocol.startsWith('http') ? `${location.origin}/*` : 'https://<tên>.github.io/*';
-    if (!getKey()) dlg.querySelector('details').open = true;
+    $('#clientInput').value = store.get('dp_client', '') || '';
+    $('#clientInput').placeholder = window.GOOGLE_CLIENT_ID ? 'Đang dùng Client ID trong config.js' : '…apps.googleusercontent.com';
+    $('#keyInput').placeholder = window.DRIVE_API_KEY ? 'Đang dùng key trong config.js' : 'AIza…';
+    const origin = location.protocol.startsWith('http') ? location.origin : 'https://<tên>.github.io';
+    $('#refHint').textContent = origin + '/*';
+    $('#originHint').textContent = origin;
+    $('#signOutBtn').hidden = !auth.token;
+    $('#signOutBtn').textContent = auth.email ? `Đăng xuất ${auth.email}` : 'Đăng xuất Google';
     dlg.showModal();
   }
   dlg.addEventListener('close', () => {
     if (dlg.returnValue !== 'save') return;
     const v = $('#keyInput').value.trim();
     if (v) store.set('dp_key', v); else store.del('dp_key');
-    listCache.clear(); metaCache.clear();
-    updateKeyBtn();
-    route();
+    const c = $('#clientInput').value.trim();
+    if (c) store.set('dp_client', c); else store.del('dp_client');
+    if (getClientId()) loadGsi().catch(() => {});
+    resetData(); updateAuthUi(); route();
   });
   $('#clearCacheBtn').onclick = () => { clearCache(); $('#clearCacheBtn').textContent = 'Đã xoá ✓'; };
+  $('#signOutBtn').onclick = () => { dlg.close(); signOut(); };
   $('#settingsBtn').onclick = openSettings;
-  const updateKeyBtn = () => $('#settingsBtn').classList.toggle('attention', !getKey());
+  $('#authBtn').onclick = () => { if (signedIn()) go(['root']); else signIn(); };
+  function updateAuthUi() {
+    $('#settingsBtn').classList.toggle('attention', !getKey() && !signedIn());
+    const b = $('#authBtn');
+    b.textContent = signedIn() ? 'Drive của tôi' : 'Đăng nhập Google';
+    b.title = signedIn() ? (auth.email || 'Đã đăng nhập') : 'Đăng nhập để xem Drive riêng của bạn';
+  }
+  const updateKeyBtn = updateAuthUi;
+  if (getClientId()) loadGsi().catch(() => {});
 
   // ---------- toolbar ----------
   $('#openForm').addEventListener('submit', e => { e.preventDefault(); openLink($('#linkInput').value); });

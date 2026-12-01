@@ -19,6 +19,7 @@
     <input id="linkInput" placeholder="Dán link thư mục Google Drive được chia sẻ…" spellcheck="false">
     <button type="submit">Mở</button>
   </form>
+  <button id="authBtn" class="auth-btn" type="button">Đăng nhập Google</button>
   <button id="settingsBtn" class="icon-btn" title="Cài đặt API key" aria-label="Cài đặt">
     <svg viewBox="0 0 24 24"><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.3 7.3 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.3 7.3 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.3 7.3 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7.3 7.3 0 0 0 1.7-1l2.5 1 2-3.5L19.4 13zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg>
   </button>
@@ -46,9 +47,21 @@
 <dialog id="settingsDlg">
   <form method="dialog" class="dlg">
     <h2>Cài đặt</h2>
-    <label for="keyInput">Google API key</label>
+    <label for="clientInput">OAuth Client ID <small>(để đăng nhập, xem Drive riêng của bạn)</small></label>
+    <input id="clientInput" placeholder="…apps.googleusercontent.com" spellcheck="false">
+    <details>
+      <summary>Cách tạo Client ID (làm một lần)</summary>
+      <ol>
+        <li>Dùng cùng project đã tạo API key. Vào <a href="https://console.cloud.google.com/auth/branding" target="_blank" rel="noopener">Google Auth Platform</a> → <b>Get started</b>: điền tên app (vd. Drive Peek), email của bạn; <i>Audience</i> chọn <b>External</b>; tạo.</li>
+        <li>Mục <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener">Audience</a> → <b>Test users</b> → <b>Add users</b> → thêm email Google của bạn.</li>
+        <li>Mục <a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener">Clients</a> → <b>Create client</b> → loại <b>Web application</b>; <i>Authorized JavaScript origins</i> thêm <code id="originHint">https://…</code> (không có dấu / ở cuối) → Create.</li>
+        <li>Copy <b>Client ID</b> dán vào ô trên → Lưu → bấm <b>Đăng nhập Google</b>.</li>
+      </ol>
+      <p class="hint">Lần đầu Google sẽ báo “ứng dụng chưa được xác minh” — vì đây là app của chính bạn: bấm <b>Tiếp tục</b>. Trang chỉ xin quyền <b>đọc</b> Drive, mọi thứ chạy trong trình duyệt của bạn.</p>
+    </details>
+    <label for="keyInput" style="margin-top:10px">Google API key <small>(xem thư mục chia sẻ công khai khi chưa đăng nhập)</small></label>
     <input id="keyInput" placeholder="AIza…" spellcheck="false">
-    <p class="hint">Key chỉ lưu trong trình duyệt này. Trang dùng Google Drive API (chỉ đọc) để liệt kê thư mục được chia sẻ công khai.</p>
+    <p class="hint">Key và Client ID chỉ lưu trong trình duyệt này.</p>
     <details>
       <summary>Cách lấy API key (miễn phí, ~3 phút)</summary>
       <ol>
@@ -62,6 +75,7 @@
     </details>
     <div class="dlg-actions">
       <button type="button" id="clearCacheBtn" class="ghost-btn">Xoá bộ nhớ đệm ảnh</button>
+      <button type="button" id="signOutBtn" class="ghost-btn" hidden>Đăng xuất Google</button>
       <span class="spacer"></span>
       <button value="cancel" class="ghost-btn">Đóng</button>
       <button value="save" id="saveKeyBtn" class="primary-btn">Lưu</button>

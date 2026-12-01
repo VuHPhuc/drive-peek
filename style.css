@@ -278,3 +278,20 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
   .lb-nav { display: none; }
   .hero h1 { font-size: 25px; }
 }
+
+/* sign-in */
+.auth-btn {
+  flex: none; height: 38px; padding: 0 16px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--surface); font-weight: 500; color: var(--accent);
+}
+.auth-btn:hover { background: var(--card-hover); }
+.dlg label small { font-weight: 400; color: var(--muted); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin: 0 0 18px; }
+.tile {
+  display: grid; grid-template-columns: 40px 1fr; grid-template-rows: auto auto; column-gap: 12px; align-items: center;
+  text-align: left; background: var(--card); border-radius: 14px; padding: 14px 16px; color: var(--text); text-decoration: none;
+}
+.tile:hover { background: var(--card-hover); }
+.tile svg { grid-row: span 2; width: 34px; height: 34px; color: var(--accent); }
+.tile small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 640px) { .auth-btn { padding: 0 10px; font-size: 13px; } }
