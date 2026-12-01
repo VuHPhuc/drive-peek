@@ -1,0 +1,609 @@
+'use strict';
+/* Drive Peek — xem thư mục Google Drive được chia sẻ, kèm ảnh xem trước bên trong từng thư mục. */
+(() => {
+  const API = 'https://www.googleapis.com/drive/v3/files';
+  const FOLDER = 'application/vnd.google-apps.folder';
+  const SHORTCUT = 'application/vnd.google-apps.shortcut';
+  const LIST_FIELDS = 'nextPageToken,files(id,name,mimeType,size,modifiedTime,thumbnailLink,hasThumbnail,iconLink,resourceKey,shortcutDetails(targetId,targetMimeType,targetResourceKey))';
+  // Ảnh xem trước trên ô thư mục: dò tối đa 3 tầng con, ~10 lần gọi API mỗi thư mục.
+  const PREVIEW = { max: 12, depth: 3, calls: 10 };
+  // "Xem nhanh": dò kỹ hơn để lấy hết ảnh trong thư mục.
+  const FULL = { max: 500, depth: 6, calls: 80 };
+  const CACHE_TTL = 24 * 3600e3;
+  const CACHE_PREFIX = 'dp_pv:';
+  const collator = new Intl.Collator('vi', { numeric: true, sensitivity: 'base' });
+
+  const ICON_FOLDER = '<svg viewBox="0 0 24 24"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/></svg>';
+  const ICON_IMAGE = '<svg viewBox="0 0 24 24"><path d="M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2zM8.5 13.5l2.5 3 3.5-4.5 4.5 6H5l3.5-4.5z" fill="#d93025"/></svg>';
+  const ICON_FILE = '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm-1 7V3.5L18.5 9H13z"/></svg>';
+  const ICON_EXT = '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M14 3v2h3.6l-9.8 9.8 1.4 1.4L19 6.4V10h2V3h-7zm5 16H5V5h7V3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7h-2v7z"/></svg>';
+
+  // ---------- helpers ----------
+  const $ = (s, r = document) => r.querySelector(s);
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  function el(tag, attrs = {}, ...kids) {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v == null || v === false) continue;
+      if (k === 'class') e.className = v;
+      else if (k === 'html') e.innerHTML = v;
+      else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+      else e.setAttribute(k, v === true ? '' : v);
+    }
+    for (const k of kids.flat()) {
+      if (k == null || k === false) continue;
+      e.append(k.nodeType ? k : document.createTextNode(String(k)));
+    }
+    return e;
+  }
+  const store = {
+    get(k, d = null) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } },
+    del(k) { try { localStorage.removeItem(k); } catch { /* ignore */ } },
+    keys() { try { return Object.keys(localStorage); } catch { return []; } },
+  };
+  const getKey = () => store.get('dp_key', '') || (window.DRIVE_API_KEY || '');
+  const driveFolderUrl = id => `https://drive.google.com/drive/folders/${id}`;
+  const driveFileUrl = id => `https://drive.google.com/file/d/${id}/view`;
+  const isVisual = f => (f.mimeType || '').startsWith('image/') || (f.hasThumbnail && (f.mimeType || '').startsWith('video/'));
+  const extOf = name => { const m = /\.([a-z0-9]{1,6})$/i.exec(name || ''); return m ? m[1].toUpperCase() : 'KHÁC'; };
+  const fmtSize = b => { b = +b; if (!b) return ''; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; } return `${b.toFixed(b < 10 && i ? 1 : 0)} ${u[i]}`; };
+
+  class AppError extends Error {
+    constructor(code, message, reason) { super(message || String(code)); this.code = code; this.reason = reason || ''; }
+  }
+  const isAbort = e => e && e.name === 'AbortError';
+
+  function errText(e) {
+    if (!e) return 'Lỗi không rõ';
+    if (e.code === 'nokey') return 'Chưa có Google API key. Bấm ⚙ để nhập.';
+    const m = (e.message || '') + ' ' + e.reason;
+    if (/API key not valid|keyInvalid/i.test(m)) return 'API key không hợp lệ. Kiểm tra lại trong ⚙.';
+    if (/referer|referrer/i.test(m)) return `API key đang chặn trang này. Thêm ${location.origin}/* vào "Website restrictions" của key.`;
+    if (/accessNotConfigured|SERVICE_DISABLED|has not been used|is disabled/i.test(m)) return 'Project của API key chưa bật Google Drive API.';
+    if (e.code === 404 || /notFound/i.test(m)) return 'Không tìm thấy thư mục — có thể chưa chia sẻ "Bất kỳ ai có đường liên kết", hoặc link sai.';
+    if (e.code === 403) return 'Không có quyền xem thư mục này (cần chia sẻ công khai bằng link).';
+    if (e instanceof TypeError) return 'Không kết nối được tới Google (mạng hoặc trình chặn quảng cáo).';
+    return e.message || 'Lỗi không rõ';
+  }
+
+  // Giới hạn số request chạy cùng lúc (cho phần dò ảnh xem trước).
+  function limiter(n) {
+    let active = 0; const q = [];
+    const next = () => {
+      if (active >= n || !q.length) return;
+      active++;
+      const { fn, res, rej } = q.shift();
+      fn().then(res, rej).finally(() => { active--; next(); });
+    };
+    return fn => new Promise((res, rej) => { q.push({ fn, res, rej }); next(); });
+  }
+  const limit = limiter(5);
+
+  // ---------- state ----------
+  const state = {
+    path: [], items: [], filter: '',
+    sort: store.get('dp_sort', 'name'),
+    size: store.get('dp_size', 240),
+    rkeys: new Map(Object.entries(store.get('dp_rk', {}))),
+    view: null,
+  };
+  const pvMem = new Map();      // folderId -> kết quả dò ảnh
+  const listCache = new Map();  // folderId -> Promise<children>
+  const metaCache = new Map();  // id -> Promise<meta>
+
+  function addRk(id, rk, persist = false) {
+    if (!id || !rk) return;
+    state.rkeys.set(id, rk);
+    if (persist) { const o = store.get('dp_rk', {}); o[id] = rk; store.set('dp_rk', o); }
+  }
+
+  // ---------- Drive API ----------
+  async function api(path, params = {}, { signal, queued = false } = {}) {
+    const run = async () => {
+      if (signal && signal.aborted) throw new DOMException('aborted', 'AbortError');
+      const key = getKey();
+      if (!key) throw new AppError('nokey');
+      const u = new URL(API + path);
+      for (const [k, v] of Object.entries({ ...params, supportsAllDrives: true, key })) u.searchParams.set(k, v);
+      const headers = {};
+      if (state.rkeys.size) headers['X-Goog-Drive-Resource-Keys'] = [...state.rkeys].slice(-40).map(([i, k]) => `${i}/${k}`).join(',');
+      for (let attempt = 0; ; attempt++) {
+        const r = await fetch(u, { headers, signal });
+        if (r.ok) return r.json();
+        let body = {};
+        try { body = await r.json(); } catch { /* ignore */ }
+        const err = body.error || {};
+        const reason = (err.errors && err.errors[0] && err.errors[0].reason) || err.status || '';
+        if ((r.status === 429 || r.status >= 500 || /rateLimit/i.test(reason)) && attempt < 4) {
+          await sleep(700 * 2 ** attempt + Math.random() * 500);
+          continue;
+        }
+        throw new AppError(r.status, err.message, reason);
+      }
+    };
+    return queued ? limit(run) : run();
+  }
+
+  function norm(f) {
+    if (f.mimeType === SHORTCUT && f.shortcutDetails) {
+      const s = f.shortcutDetails;
+      addRk(s.targetId, s.targetResourceKey);
+      return { ...f, id: s.targetId, mimeType: s.targetMimeType || '', shortcut: true, thumbnailLink: f.thumbnailLink };
+    }
+    addRk(f.id, f.resourceKey);
+    return f;
+  }
+
+  function listChildren(id, opts = {}) {
+    if (listCache.has(id)) return listCache.get(id);
+    const p = (async () => {
+      const out = [];
+      let pageToken = '';
+      do {
+        const params = {
+          q: `'${id}' in parents and trashed = false`,
+          fields: LIST_FIELDS, pageSize: 1000, includeItemsFromAllDrives: true, orderBy: 'folder,name_natural',
+        };
+        if (pageToken) params.pageToken = pageToken;
+        const r = await api('', params, opts);
+        out.push(...(r.files || []).map(norm));
+        pageToken = r.nextPageToken || '';
+      } while (pageToken);
+      return out;
+    })();
+    listCache.set(id, p);
+    p.catch(() => { if (listCache.get(id) === p) listCache.delete(id); });
+    return p;
+  }
+
+  function getMeta(id) {
+    if (metaCache.has(id)) return metaCache.get(id);
+    const p = api('/' + id, { fields: 'id,name,mimeType,resourceKey' });
+    metaCache.set(id, p);
+    p.catch(() => metaCache.delete(id));
+    return p;
+  }
+
+  // Ưu tiên thư mục con có tên kiểu "preview/render/ảnh", để sau thư mục file in (STL, supported...).
+  function prio(name) {
+    if (/preview|render|image|img|pic|photo|ảnh|hình|anh\b|showcase|promo|cover|jpe?g|png|webp|gallery|art/i.test(name)) return 0;
+    if (/\bstl\b|\bobj\b|lys|chitubox|support|presupport|unsupport|\bfiles?\b|parts?|\bbase\b|lychee|\bzip\b/i.test(name)) return 2;
+    return 1;
+  }
+  const slim = (f, p) => ({ id: f.id, name: f.name, t: f.thumbnailLink || '', p, v: (f.mimeType || '').startsWith('video/') ? 1 : 0 });
+
+  // Duyệt theo chiều rộng: tìm ảnh ở thư mục hiện tại trước, rồi tới thư mục con.
+  async function findImages(rootId, lim, opts) {
+    const images = []; const exts = {};
+    let folders = 0, files = 0, calls = 0;
+    const queue = [{ id: rootId, depth: 0, path: '' }];
+    while (queue.length && images.length < lim.max && calls < lim.calls) {
+      const n = queue.shift(); calls++;
+      let kids;
+      try { kids = await listChildren(n.id, opts); }
+      catch (e) { if (n.depth === 0 || isAbort(e) || e.code === 'nokey') throw e; continue; }
+      const subs = [];
+      for (const f of kids) {
+        if (f.mimeType === FOLDER) { subs.push(f); if (n.depth === 0) folders++; continue; }
+        if (n.depth === 0) files++;
+        if (isVisual(f)) { if (images.length < lim.max) images.push(slim(f, n.path)); }
+        else if (n.depth === 0) { const x = extOf(f.name); exts[x] = (exts[x] || 0) + 1; }
+      }
+      if (n.depth < lim.depth) {
+        subs.sort((a, b) => prio(a.name) - prio(b.name) || collator.compare(a.name, b.name));
+        for (const s of subs) queue.push({ id: s.id, depth: n.depth + 1, path: n.path ? `${n.path} / ${s.name}` : s.name });
+      }
+    }
+    return { images, exts, folders, files, truncated: images.length >= lim.max || queue.length > 0 };
+  }
+
+  function cacheGet(id) {
+    const c = store.get(CACHE_PREFIX + id);
+    return c && Date.now() - c.at < CACHE_TTL ? c.v : null;
+  }
+  function cacheSet(id, v) {
+    if (store.set(CACHE_PREFIX + id, { at: Date.now(), v })) return;
+    // Bộ nhớ đầy: xoá bớt cache cũ rồi thử lại.
+    const all = store.keys().filter(k => k.startsWith(CACHE_PREFIX))
+      .map(k => [k, (store.get(k) || {}).at || 0]).sort((a, b) => a[1] - b[1]);
+    all.slice(0, Math.ceil(all.length / 2) + 1).forEach(([k]) => store.del(k));
+    store.set(CACHE_PREFIX + id, { at: Date.now(), v });
+  }
+  function clearCache() {
+    store.keys().filter(k => k.startsWith(CACHE_PREFIX)).forEach(k => store.del(k));
+    pvMem.clear(); listCache.clear();
+  }
+
+  async function preview(id, opts) {
+    if (pvMem.has(id)) return pvMem.get(id);
+    const c = cacheGet(id);
+    if (c) { pvMem.set(id, c); return c; }
+    const r = await findImages(id, PREVIEW, opts);
+    const v = { images: r.images.slice(0, 4), count: r.images.length, more: r.truncated, exts: r.exts, folders: r.folders, files: r.files };
+    pvMem.set(id, v); cacheSet(id, v);
+    return v;
+  }
+
+  // ---------- thumbnails ----------
+  function thumbSrcs(f, size) {
+    const out = [];
+    if (f.t) out.push(f.t.replace(/=s\d+[^/]*$/, `=s${size}`));
+    out.push(`https://lh3.googleusercontent.com/d/${f.id}=w${size}`);
+    out.push(`https://drive.google.com/thumbnail?id=${f.id}&sz=w${size}`);
+    return out;
+  }
+  function makeImg(f, size, cls) {
+    const img = el('img', { alt: f.name || '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer', class: cls });
+    const srcs = thumbSrcs(f, size); let i = 0;
+    img.addEventListener('error', () => { if (++i < srcs.length) img.src = srcs[i]; else img.classList.add('broken'); });
+    img.src = srcs[0];
+    return img;
+  }
+
+  // ---------- routing ----------
+  function parseLink(s) {
+    s = (s || '').trim();
+    if (!s) return null;
+    try {
+      const u = new URL(s);
+      const m = u.pathname.match(/\/folders\/([\w-]{10,})/) || u.pathname.match(/\/d\/([\w-]{10,})/);
+      const id = m ? m[1] : u.searchParams.get('id');
+      if (id) return { id, rk: u.searchParams.get('resourcekey') };
+    } catch { /* not a URL */ }
+    const m = s.match(/^[\w-]{10,}$/);
+    return m ? { id: s, rk: null } : null;
+  }
+  const go = path => { location.hash = '#/' + path.join('/'); };
+
+  function openLink(text) {
+    const p = parseLink(text);
+    if (!p) { flash('Link không đúng dạng thư mục Google Drive.'); return; }
+    if (p.rk) addRk(p.id, p.rk, true);
+    $('#linkInput').value = '';
+    go([p.id]);
+  }
+
+  function route() {
+    const ids = location.hash.replace(/^#\/?/, '').split('/').filter(x => /^[\w-]{10,}$/.test(x));
+    closeLightbox();
+    if (!ids.length) return renderHome();
+    renderFolder(ids);
+  }
+
+  // ---------- views ----------
+  const main = $('#main');
+
+  function flash(msg) {
+    let t = $('#flash');
+    if (!t) { t = el('div', { id: 'flash', class: 'notice error', style: 'position:fixed;left:50%;bottom:20px;transform:translateX(-50%);z-index:200;max-width:90vw' }); document.body.append(t); }
+    t.textContent = msg; t.hidden = false;
+    clearTimeout(t._h); t._h = setTimeout(() => { t.hidden = true; }, 3500);
+  }
+
+  function keyNotice() {
+    return el('div', { class: 'notice' },
+      el('div', { class: 'grow' }, el('b', {}, 'Cần Google API key (miễn phí) '), 'để đọc thư mục được chia sẻ. Làm một lần, key lưu trong trình duyệt.'),
+      el('button', { class: 'primary-btn', onclick: openSettings }, 'Nhập key'));
+  }
+
+  function renderHome() {
+    abortView();
+    $('#toolbar').hidden = true;
+    document.title = 'Drive Peek';
+    const form = el('form', { class: 'linkbox', onsubmit: e => { e.preventDefault(); openLink(form.querySelector('input').value); } },
+      el('input', { placeholder: 'https://drive.google.com/drive/folders/…', spellcheck: 'false', 'aria-label': 'Link thư mục' }),
+      el('button', { type: 'submit' }, 'Mở'));
+    const recent = store.get('dp_recent', []);
+    main.replaceChildren(el('div', { class: 'hero' },
+      el('h1', {}, 'Nhìn trước bên trong thư mục Drive'),
+      el('p', {}, 'Dán link thư mục được chia sẻ. Mỗi thư mục con hiện luôn ảnh bên trong — biết ngay folder figure nào là gì mà không cần mở từng cái.'),
+      form,
+      getKey() ? null : keyNotice(),
+      recent.length ? el('div', { class: 'recent' }, el('h3', {}, 'Mở gần đây'),
+        recent.map(r => el('a', { href: '#/' + r.id, html: ICON_FOLDER },
+          el('span', {}, r.name || r.id), el('small', {}, new Date(r.at).toLocaleDateString('vi-VN'))))) : null,
+      el('div', { class: 'features' },
+        el('div', {}, el('b', {}, 'Ảnh trong từng thư mục'), 'Tự dò ảnh sâu tới 3 tầng con (ưu tiên folder Preview/Render).'),
+        el('div', {}, el('b', {}, 'Bấm ảnh để xem nhanh'), 'Xem to toàn bộ ảnh trong folder, dùng phím ← → để lướt.'),
+        el('div', {}, el('b', {}, 'Nhớ kết quả'), 'Ảnh xem trước được lưu 24 giờ, mở lại gần như tức thì.'))));
+    setTimeout(() => form.querySelector('input').focus(), 0);
+  }
+
+  function abortView() {
+    if (state.view) state.view.ctrl.abort();
+    state.view = null;
+    if (io) io.disconnect();
+  }
+
+  async function renderFolder(ids) {
+    abortView();
+    const view = { ctrl: new AbortController(), ids };
+    state.view = view; state.path = ids; state.filter = '';
+    const id = ids[ids.length - 1];
+    $('#filterInput').value = '';
+    $('#toolbar').hidden = false;
+    $('#openInDrive').href = driveFolderUrl(id);
+    renderCrumbs(ids, view);
+    window.scrollTo(0, 0);
+
+    if (!getKey()) { main.replaceChildren(keyNotice()); return; }
+    main.replaceChildren(el('div', { class: 'grid', style: 'margin-top:8px' },
+      Array.from({ length: 12 }, () => el('div', { class: 'skeleton' }, el('div', { class: 'shimmer' })))));
+
+    let items;
+    for (let attempt = 0; ; attempt++) {
+      try { items = await listChildren(id, { signal: view.ctrl.signal }); break; }
+      catch (e) {
+        if (state.view !== view) return;
+        // Request cũ (từ phần dò ảnh) bị huỷ khi chuyển trang — gọi lại.
+        if (isAbort(e) && attempt < 2) { listCache.delete(id); continue; }
+        main.replaceChildren(el('div', { class: 'state error' }, errText(e)),
+          e.code === 'nokey' || /key|referer|configured|disabled/i.test(e.message + e.reason) ? keyNotice() : null);
+        return;
+      }
+    }
+    if (state.view !== view) return;
+    state.items = items;
+    renderGrid();
+  }
+
+  async function renderCrumbs(ids, view) {
+    const nav = $('#crumbs');
+    const parts = ids.map((cid, i) => {
+      const last = i === ids.length - 1;
+      const node = last ? el('span', { class: 'cur' }, '…') : el('a', { href: '#/' + ids.slice(0, i + 1).join('/') }, '…');
+      getMeta(cid).then(m => {
+        node.textContent = m.name; node.title = m.name;
+        if (last && state.view === view) document.title = `${m.name} · Drive Peek`;
+        if (i === 0) {
+          const recent = store.get('dp_recent', []).filter(r => r.id !== cid);
+          recent.unshift({ id: cid, name: m.name, at: Date.now() });
+          store.set('dp_recent', recent.slice(0, 12));
+        }
+      }).catch(() => { node.textContent = cid.slice(0, 8) + '…'; });
+      return i ? [el('span', { class: 'sep' }, '›'), node] : [node];
+    });
+    nav.replaceChildren(...parts.flat());
+  }
+
+  function sorted(list) {
+    const s = state.sort;
+    const arr = [...list];
+    if (s === 'modified') arr.sort((a, b) => (b.modifiedTime || '').localeCompare(a.modifiedTime || ''));
+    else arr.sort((a, b) => collator.compare(a.name, b.name) * (s === 'name-desc' ? -1 : 1));
+    return arr;
+  }
+
+  let io = null;
+  function renderGrid() {
+    const q = state.filter.trim().toLowerCase();
+    const items = q ? state.items.filter(f => f.name.toLowerCase().includes(q)) : state.items;
+    const folders = sorted(items.filter(f => f.mimeType === FOLDER));
+    const visuals = sorted(items.filter(f => f.mimeType !== FOLDER && isVisual(f)));
+    const others = sorted(items.filter(f => f.mimeType !== FOLDER && !isVisual(f)));
+    const out = [];
+    if (folders.length) out.push(el('div', { class: 'section-title' }, `Thư mục (${folders.length})`), el('div', { class: 'grid' }, folders.map(folderCard)));
+    if (visuals.length) out.push(el('div', { class: 'section-title' }, `Ảnh (${visuals.length})`), el('div', { class: 'grid' }, visuals.map((f, i) => imageCard(f, i, visuals))));
+    if (others.length) out.push(el('div', { class: 'section-title' }, `Tệp (${others.length})`), el('div', { class: 'grid' }, others.map(fileCard)));
+    if (!out.length) out.push(el('div', { class: 'state' }, q ? 'Không có mục nào khớp bộ lọc.' : 'Thư mục trống.'));
+    main.replaceChildren(...out);
+
+    if (io) io.disconnect();
+    io = new IntersectionObserver(entries => {
+      for (const en of entries) if (en.isIntersecting) { io.unobserve(en.target); loadPreview(en.target); }
+    }, { rootMargin: '500px 0px' });
+    main.querySelectorAll('.card.folder').forEach(c => {
+      if (pvMem.has(c.dataset.id)) fillCard(c, pvMem.get(c.dataset.id)); else io.observe(c);
+    });
+  }
+
+  function folderCard(f) {
+    const card = el('div', { class: 'card folder', 'data-id': f.id, 'data-name': f.name, tabindex: '0', role: 'link' },
+      el('div', { class: 'meta', html: ICON_FOLDER },
+        el('span', { class: 'name', title: f.name }, f.name),
+        el('a', { class: 'ext-link', href: driveFolderUrl(f.id), target: '_blank', rel: 'noopener', title: 'Mở trên Google Drive', html: ICON_EXT, onclick: e => e.stopPropagation() })),
+      el('div', { class: 'thumb' }, el('div', { class: 'shimmer' })),
+      el('div', { class: 'sub' }, 'Đang dò ảnh…'));
+    const open = () => go([...state.path, f.id]);
+    card.addEventListener('click', e => {
+      if (e.target.closest('.thumb') && card.classList.contains('has-img')) openQuickLook(f.id, f.name);
+      else open();
+    });
+    card.addEventListener('keydown', e => { if (e.key === 'Enter') open(); if (e.key === ' ') { e.preventDefault(); openQuickLook(f.id, f.name); } });
+    return card;
+  }
+
+  async function loadPreview(card) {
+    const view = state.view; if (!view) return;
+    try {
+      const r = await preview(card.dataset.id, { signal: view.ctrl.signal, queued: true });
+      if (card.isConnected) fillCard(card, r);
+    } catch (e) {
+      if (isAbort(e) || !card.isConnected) return;
+      const thumb = card.querySelector('.thumb');
+      thumb.replaceChildren(el('div', { class: 'noimg err', html: ICON_FOLDER }, errText(e)));
+      card.querySelector('.sub').textContent = 'Không đọc được';
+    }
+  }
+
+  function fillCard(card, r) {
+    const thumb = card.querySelector('.thumb');
+    const sub = card.querySelector('.sub');
+    const parts = [];
+    if (r.folders) parts.push(`${r.folders} thư mục`);
+    if (r.files) parts.push(`${r.files} tệp`);
+    if (r.images.length) {
+      card.classList.add('has-img');
+      const n = Math.min(r.images.length, 4);
+      const extra = r.count - n;
+      const mosaic = el('div', { class: `mosaic n${n}` }, r.images.slice(0, n).map((img, i) => el('div', {},
+        makeImg(img, n === 1 || (n === 3 && i === 0) ? 600 : 360),
+        img.v ? el('span', { class: 'badge-vid' }, '▶') : null,
+        i === n - 1 && extra > 0 ? el('div', { class: 'more' }, `+${extra}${r.more ? '+' : ''}`) : null)));
+      thumb.replaceChildren(mosaic, el('span', { class: 'quick' }, '🔍 Xem nhanh'));
+      sub.textContent = `${r.count}${r.more ? '+' : ''} ảnh · ${parts.join(', ') || 'trống'}`;
+      sub.title = 'Bấm vào ảnh để xem nhanh, bấm tên để mở thư mục';
+    } else {
+      const chips = Object.entries(r.exts).sort((a, b) => b[1] - a[1]).slice(0, 5)
+        .map(([x, c]) => el('span', { class: 'chip' }, `${x} ×${c}`));
+      thumb.replaceChildren(el('div', { class: 'noimg', html: ICON_FOLDER },
+        el('span', {}, r.files || r.folders ? 'Không thấy ảnh' : 'Thư mục trống'),
+        chips.length ? el('div', { class: 'chips' }, chips) : null));
+      sub.textContent = parts.join(', ') || 'Trống';
+    }
+  }
+
+  function imageCard(f, i, list) {
+    const s = slim(f, '');
+    return el('div', { class: 'card image', tabindex: '0', onclick: () => openLightbox(list.map(x => slim(x, '')), i, { title: 'Ảnh trong thư mục' }) },
+      el('div', { class: 'thumb' }, makeImg(s, 480), s.v ? el('span', { class: 'badge-vid' }, '▶ video') : null),
+      el('div', { class: 'meta', html: ICON_IMAGE },
+        el('span', { class: 'name', title: f.name }, f.name),
+        el('a', { class: 'ext-link', href: driveFileUrl(f.id), target: '_blank', rel: 'noopener', title: 'Mở trên Google Drive', html: ICON_EXT, onclick: e => e.stopPropagation() })),
+      el('div', { class: 'sub' }, fmtSize(f.size)));
+  }
+
+  function fileCard(f) {
+    const icon = f.iconLink ? f.iconLink.replace(/\/\d+\//, '/128/') : '';
+    const thumb = el('div', { class: 'thumb' });
+    if (f.hasThumbnail && f.thumbnailLink) thumb.append(makeImg({ id: f.id, t: f.thumbnailLink, name: f.name }, 480));
+    else thumb.append(el('div', { class: 'fileicon' }, icon ? el('img', { src: icon, alt: '', referrerpolicy: 'no-referrer' }) : el('span', { html: ICON_FILE }), el('span', { class: 'extbig' }, extOf(f.name))));
+    return el('a', { class: 'card file', href: driveFileUrl(f.id), target: '_blank', rel: 'noopener', style: 'text-decoration:none;color:inherit' },
+      thumb,
+      el('div', { class: 'meta', html: icon ? '' : ICON_FILE }, icon ? el('img', { class: 'ico', src: f.iconLink, alt: '', referrerpolicy: 'no-referrer' }) : null,
+        el('span', { class: 'name', title: f.name }, f.name)),
+      el('div', { class: 'sub' }, [extOf(f.name), fmtSize(f.size)].filter(Boolean).join(' · ')));
+  }
+
+  // ---------- lightbox ----------
+  const lb = { list: [], index: 0, token: 0, folder: null };
+  const lbEl = $('#lightbox'), lbImg = $('#lbImg'), lbStrip = $('#lbStrip');
+
+  function openLightbox(list, index, { title, folder = null, status = '' } = {}) {
+    lb.list = list; lb.index = index; lb.token++; lb.folder = folder; lb.title = title;
+    lbEl.hidden = false; document.body.style.overflow = 'hidden';
+    $('#lbGo').hidden = !folder;
+    setStatus(status);
+    buildStrip(); show(index);
+    return lb.token;
+  }
+  function closeLightbox() {
+    if (lbEl.hidden) return;
+    lbEl.hidden = true; document.body.style.overflow = ''; lb.token++;
+    lbImg.removeAttribute('src');
+  }
+  const setStatus = t => { $('#lbStatus').textContent = t; };
+  function buildStrip() {
+    lbStrip.replaceChildren(...lb.list.map((f, i) => {
+      const img = makeImg(f, 160);
+      img.addEventListener('click', () => show(i));
+      return img;
+    }));
+  }
+  function show(i) {
+    const n = lb.list.length;
+    $('#lbEmpty').hidden = n > 0; lbImg.hidden = n === 0;
+    $('#lbPrev').hidden = $('#lbNext').hidden = n < 2;
+    if (!n) {
+      $('#lbName').textContent = lb.title || ''; $('#lbPath').textContent = ''; $('#lbCount').textContent = '';
+      $('#lbOpen').href = lb.folder ? driveFolderUrl(lb.folder.id) : '#';
+      return;
+    }
+    lb.index = (i + n) % n;
+    const f = lb.list[lb.index];
+    $('#lbName').textContent = f.name;
+    $('#lbPath').textContent = [lb.title, f.p].filter(Boolean).join(' / ');
+    $('#lbCount').textContent = `${lb.index + 1} / ${n}`;
+    $('#lbOpen').href = driveFileUrl(f.id);
+    // Hiện ảnh nhỏ (đã có trong cache) trước, rồi thay bằng ảnh nét.
+    const small = thumbSrcs(f, 360), big = thumbSrcs(f, 1800);
+    const tok = lb.token + ':' + lb.index; lbImg.dataset.tok = tok;
+    lbImg.classList.add('loading'); lbImg.alt = f.name;
+    lbImg.onerror = null; lbImg.src = small[0];
+    let bi = 0;
+    const hi = new Image(); hi.referrerPolicy = 'no-referrer';
+    hi.onload = () => { if (lbImg.dataset.tok === tok) { lbImg.src = hi.src; lbImg.classList.remove('loading'); } };
+    hi.onerror = () => { if (++bi < big.length) hi.src = big[bi]; else if (lbImg.dataset.tok === tok) lbImg.classList.remove('loading'); };
+    hi.src = big[0];
+    [...lbStrip.children].forEach((c, k) => c.classList.toggle('active', k === lb.index));
+    const act = lbStrip.children[lb.index];
+    if (act) act.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
+    // Tải trước ảnh kế tiếp.
+    const nx = lb.list[(lb.index + 1) % n]; if (nx && n > 1) { const p = new Image(); p.referrerPolicy = 'no-referrer'; p.src = thumbSrcs(nx, 1800)[0]; }
+  }
+
+  async function openQuickLook(id, name) {
+    const base = (pvMem.get(id) || {}).images || [];
+    const token = openLightbox(base, 0, { title: name, folder: { id, name }, status: 'Đang tìm tất cả ảnh trong thư mục…' });
+    try {
+      const r = await findImages(id, FULL, {});
+      if (lb.token !== token) return;
+      const cur = lb.list[lb.index];
+      lb.list = r.images;
+      buildStrip();
+      const keep = cur ? r.images.findIndex(x => x.id === cur.id) : 0;
+      show(keep < 0 ? 0 : keep);
+      if (!r.images.length) $('#lbEmpty').textContent = 'Thư mục này không có ảnh nào.';
+      setStatus(r.truncated ? `Hiện ${r.images.length} ảnh đầu tiên (thư mục rất lớn — vào thư mục để xem thêm).` : '');
+    } catch (e) {
+      if (lb.token === token) setStatus('Lỗi: ' + errText(e));
+    }
+  }
+
+  $('#lbClose').onclick = closeLightbox;
+  $('#lbPrev').onclick = () => show(lb.index - 1);
+  $('#lbNext').onclick = () => show(lb.index + 1);
+  $('#lbGo').onclick = () => { const f = lb.folder; closeLightbox(); if (f) go([...state.path, f.id]); };
+  lbEl.addEventListener('click', e => { if (e.target.classList.contains('lb-stage')) closeLightbox(); });
+  document.addEventListener('keydown', e => {
+    if (lbEl.hidden) return;
+    if (e.key === 'Escape') closeLightbox();
+    else if (e.key === 'ArrowLeft') show(lb.index - 1);
+    else if (e.key === 'ArrowRight') show(lb.index + 1);
+  });
+  let tx = null;
+  lbEl.addEventListener('touchstart', e => { tx = e.touches[0].clientX; }, { passive: true });
+  lbEl.addEventListener('touchend', e => {
+    if (tx == null) return; const dx = e.changedTouches[0].clientX - tx; tx = null;
+    if (Math.abs(dx) > 50 && e.target.closest('.lb-stage')) show(lb.index + (dx < 0 ? 1 : -1));
+  });
+
+  // ---------- settings ----------
+  const dlg = $('#settingsDlg');
+  function openSettings() {
+    $('#keyInput').value = store.get('dp_key', '') || '';
+    $('#refHint').textContent = location.protocol.startsWith('http') ? `${location.origin}/*` : 'https://<tên>.github.io/*';
+    if (!getKey()) dlg.querySelector('details').open = true;
+    dlg.showModal();
+  }
+  dlg.addEventListener('close', () => {
+    if (dlg.returnValue !== 'save') return;
+    const v = $('#keyInput').value.trim();
+    if (v) store.set('dp_key', v); else store.del('dp_key');
+    listCache.clear(); metaCache.clear();
+    updateKeyBtn();
+    route();
+  });
+  $('#clearCacheBtn').onclick = () => { clearCache(); $('#clearCacheBtn').textContent = 'Đã xoá ✓'; };
+  $('#settingsBtn').onclick = openSettings;
+  const updateKeyBtn = () => $('#settingsBtn').classList.toggle('attention', !getKey());
+
+  // ---------- toolbar ----------
+  $('#openForm').addEventListener('submit', e => { e.preventDefault(); openLink($('#linkInput').value); });
+  $('#linkInput').addEventListener('paste', e => {
+    const t = (e.clipboardData || window.clipboardData).getData('text');
+    if (parseLink(t)) { e.preventDefault(); openLink(t); }
+  });
+  let ft;
+  $('#filterInput').addEventListener('input', e => { clearTimeout(ft); ft = setTimeout(() => { state.filter = e.target.value; renderGrid(); }, 120); });
+  $('#sortSelect').value = state.sort;
+  $('#sortSelect').addEventListener('change', e => { state.sort = e.target.value; store.set('dp_sort', state.sort); if (state.items.length) renderGrid(); });
+  const applySize = v => document.documentElement.style.setProperty('--card-min', v + 'px');
+  $('#sizeRange').value = state.size; applySize(state.size);
+  $('#sizeRange').addEventListener('input', e => { applySize(e.target.value); store.set('dp_size', +e.target.value); });
+
+  window.addEventListener('hashchange', route);
+  updateKeyBtn();
+  route();
+})();

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Drive Peek</title>
+<meta name="description" content="Xem thư mục Google Drive được chia sẻ, kèm ảnh xem trước bên trong từng thư mục.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%231a73e8' d='M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z'/%3E%3Ccircle cx='12' cy='13' r='3.2' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="#/" title="Trang chủ">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/><circle cx="12" cy="13" r="3.2" class="eye"/></svg>
+    <span>Drive Peek</span>
+  </a>
+  <form id="openForm" class="linkbox" autocomplete="off">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.9 12a3.1 3.1 0 0 1 3.1-3.1h4V7H7a5 5 0 0 0 0 10h4v-1.9H7A3.1 3.1 0 0 1 3.9 12zM8 13h8v-2H8v2zm9-6h-4v1.9h4a3.1 3.1 0 0 1 0 6.2h-4V17h4a5 5 0 0 0 0-10z"/></svg>
+    <input id="linkInput" placeholder="Dán link thư mục Google Drive được chia sẻ…" spellcheck="false">
+    <button type="submit">Mở</button>
+  </form>
+  <button id="settingsBtn" class="icon-btn" title="Cài đặt API key" aria-label="Cài đặt">
+    <svg viewBox="0 0 24 24"><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.3 7.3 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.3 7.3 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.3 7.3 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7.3 7.3 0 0 0 1.7-1l2.5 1 2-3.5L19.4 13zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg>
+  </button>
+</header>
+
+<div class="toolbar" id="toolbar" hidden>
+  <nav id="crumbs" class="crumbs" aria-label="Đường dẫn"></nav>
+  <div class="tools">
+    <input id="filterInput" type="search" placeholder="Lọc theo tên…">
+    <select id="sortSelect" aria-label="Sắp xếp">
+      <option value="name">Tên A → Z</option>
+      <option value="name-desc">Tên Z → A</option>
+      <option value="modified">Mới sửa nhất</option>
+    </select>
+    <label class="size" title="Cỡ ô">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h8v8H3zm10 0h8v8h-8zM3 13h8v8H3zm10 0h8v8h-8z"/></svg>
+      <input id="sizeRange" type="range" min="160" max="440" step="20">
+    </label>
+    <a id="openInDrive" class="ghost-btn" target="_blank" rel="noopener">Mở trên Drive ↗</a>
+  </div>
+</div>
+
+<main id="main"></main>
+
+<dialog id="settingsDlg">
+  <form method="dialog" class="dlg">
+    <h2>Cài đặt</h2>
+    <label for="keyInput">Google API key</label>
+    <input id="keyInput" placeholder="AIza…" spellcheck="false">
+    <p class="hint">Key chỉ lưu trong trình duyệt này. Trang dùng Google Drive API (chỉ đọc) để liệt kê thư mục được chia sẻ công khai.</p>
+    <details>
+      <summary>Cách lấy API key (miễn phí, ~3 phút)</summary>
+      <ol>
+        <li>Vào <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">Google Cloud Console</a>, tạo một project (tên tuỳ ý).</li>
+        <li>Mở <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener">Google Drive API</a> → bấm <b>Enable</b>.</li>
+        <li>Vào <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener">Credentials</a> → <b>Create credentials → API key</b>.</li>
+        <li>Bấm vào key vừa tạo: <i>Application restrictions</i> → <b>Websites</b>, thêm <code id="refHint">https://…/*</code>; <i>API restrictions</i> → chỉ chọn <b>Google Drive API</b>. Lưu lại.</li>
+        <li>Dán key vào ô trên.</li>
+      </ol>
+      <p class="hint">Thư mục cần được chia sẻ ở chế độ <b>“Bất kỳ ai có đường liên kết”</b>.</p>
+    </details>
+    <div class="dlg-actions">
+      <button type="button" id="clearCacheBtn" class="ghost-btn">Xoá bộ nhớ đệm ảnh</button>
+      <span class="spacer"></span>
+      <button value="cancel" class="ghost-btn">Đóng</button>
+      <button value="save" id="saveKeyBtn" class="primary-btn">Lưu</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="lightbox" class="lightbox" hidden>
+  <div class="lb-top">
+    <div class="lb-title"><b id="lbName"></b><span id="lbPath"></span></div>
+    <span id="lbCount" class="lb-count"></span>
+    <a id="lbOpen" class="lb-btn" target="_blank" rel="noopener" title="Mở trên Drive">↗</a>
+    <button id="lbGo" class="lb-btn" title="Vào thư mục này" hidden>
+      <svg viewBox="0 0 24 24"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/></svg>
+    </button>
+    <button id="lbClose" class="lb-btn" title="Đóng (Esc)">✕</button>
+  </div>
+  <div class="lb-stage">
+    <button class="lb-nav prev" id="lbPrev" aria-label="Ảnh trước">‹</button>
+    <img id="lbImg" alt="" referrerpolicy="no-referrer">
+    <div id="lbEmpty" class="lb-empty" hidden></div>
+    <button class="lb-nav next" id="lbNext" aria-label="Ảnh sau">›</button>
+  </div>
+  <div class="lb-status" id="lbStatus"></div>
+  <div class="lb-strip" id="lbStrip"></div>
+</div>
+
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
