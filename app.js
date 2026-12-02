@@ -291,8 +291,51 @@
     const reason = (err.errors && err.errors[0] && err.errors[0].reason) || err.status || '';
     return new AppError(r.status, err.message, reason);
   }
-  // Tải nội dung file (dùng cho STL), báo tiến độ.
-  async function download(f, { signal, onProgress } = {}) {
+  // Tải nội dung file (dùng cho STL), báo tiến độ. File lớn được chia thành nhiều
+  // đoạn tải song song (Range), nhanh hơn hẳn một luồng; máy chủ không hỗ trợ thì tải thường.
+  const MB = 2 ** 20;
+  async function download(f, opts = {}) {
+    const size = +f.size || 0;
+    if (size > 6 * MB) {
+      try { return await downloadParts(f, size, opts); }
+      catch (e) { if (isAbort(e) || !(e.code === 'norange' || e instanceof TypeError)) throw e; }
+    }
+    return downloadOne(f, opts);
+  }
+  async function downloadParts(f, size, { signal, onProgress } = {}) {
+    const { u, headers } = await authed(API, '/' + f.id, { alt: 'media' });
+    const n = Math.min(6, Math.ceil(size / (4 * MB)));
+    const chunk = Math.ceil(size / n);
+    const out = new Uint8Array(size);
+    const got = new Array(n).fill(0);
+    const ctrl = new AbortController();
+    const stop = () => ctrl.abort();
+    if (signal) { if (signal.aborted) throw abortErr(); signal.addEventListener('abort', stop, { once: true }); }
+    try {
+      await Promise.all(Array.from({ length: n }, async (_, i) => {
+        const start = i * chunk, end = Math.min(size, start + chunk) - 1;
+        const r = await fetch(u, { headers: { ...headers, Range: `bytes=${start}-${end}` }, signal: ctrl.signal });
+        if (r.status !== 206) {
+          if (r.ok) throw new AppError('norange');
+          const e = await errorFrom(r);
+          if (r.status === 401 && headers.Authorization) { auth.exp = 0; updateAuthUi(); armRenew(); }
+          throw e;
+        }
+        const reader = r.body.getReader(); let off = start;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (off + value.length > end + 1) throw new AppError('norange');
+          out.set(value, off); off += value.length; got[i] += value.length;
+          if (onProgress) onProgress(got.reduce((a, b) => a + b, 0), size);
+        }
+        if (off !== end + 1) throw new AppError('norange');
+      }));
+    } catch (e) { ctrl.abort(); if (signal && signal.aborted) throw abortErr(); throw e; }
+    finally { if (signal) signal.removeEventListener('abort', stop); }
+    return out.buffer;
+  }
+  async function downloadOne(f, { signal, onProgress } = {}) {
     const { u, headers } = await authed(API, '/' + f.id, { alt: 'media' });
     const r = await fetch(u, { headers, signal });
     if (!r.ok) {
@@ -513,10 +556,10 @@
   function resetData() { pvMem.clear(); listCache.clear(); metaCache.clear(); }
   function clearCache() {
     store.keys().filter(k => k.startsWith('dp_pv')).forEach(k => store.del(k));
-    thumbMem.clear();
+    thumbMem.clear(); memBufs.clear(); memBytes = 0; store.del('dp_stlidx');
     vault.idb('readwrite', s => {
       const r = s.getAllKeys();
-      r.onsuccess = () => r.result.filter(k => String(k).startsWith('th:')).forEach(k => s.delete(k));
+      r.onsuccess = () => r.result.filter(k => /^(th|stl):/.test(String(k))).forEach(k => s.delete(k));
       return r;
     }).catch(() => {});
     resetData();
@@ -551,8 +594,16 @@
       if (hit) return hit;
       if (!(+f.size > 0) || +f.size > STL_THUMB_MAX) throw new AppError('toobig');
       return thumbLimit(async () => {
-        if (wanted && !wanted()) throw new DOMException('skip', 'AbortError');
-        const url = await STL.thumb(await download(f));
+        let buf = memBufs.get(stlKey(f));
+        for (;;) {
+          if (buf) break;
+          if (thumbGate) await thumbGate; // khung 3D đang mở: nhường đường mạng
+          if (wanted && !wanted()) throw new DOMException('skip', 'AbortError');
+          const ctrl = thumbCtrl;
+          try { buf = await download(f, { signal: ctrl.signal }); }
+          catch (e) { if (isAbort(e) && ctrl.signal.aborted) continue; throw e; }
+        }
+        const url = await STL.thumb(buf);
         idbPut(k, url);
         return url;
       });
@@ -560,6 +611,75 @@
     thumbMem.set(k, p);
     p.catch(e => { if (isAbort(e) || e.code !== 'toobig') thumbMem.delete(k); });
     return p;
+  }
+
+  // Khi đang xem 3D thì tạm dừng việc tải STL để vẽ ảnh thu nhỏ (tải dở thì huỷ, xem xong tải lại).
+  let thumbGate = null, thumbOpen = null, thumbCtrl = new AbortController();
+  function pauseThumbs() { if (thumbGate) return; thumbGate = new Promise(r => { thumbOpen = r; }); thumbCtrl.abort(); }
+  function resumeThumbs() { if (!thumbGate) return; thumbCtrl = new AbortController(); const open = thumbOpen; thumbGate = null; open(); }
+
+  // ---------- bộ nhớ đệm STL ----------
+  // RAM: giữ các file vừa xem (tối đa ~400 MB) để chuyển qua lại tức thì.
+  // Ổ đĩa (IndexedDB của trình duyệt): giữ tới ~1.5 GB, mở lại hôm sau vẫn nhanh.
+  const stlKey = f => `stl:${f.id}:${f.m || f.modifiedTime || ''}`;
+  const memBufs = new Map(); let memBytes = 0;
+  const MEM_MAX = 400 * MB, DISK_MAX = 1536 * MB, DISK_FILE_MAX = 200 * MB;
+  const inflight = new Map();
+  function memPut(k, buf) {
+    if (memBufs.has(k)) return;
+    memBufs.set(k, buf); memBytes += buf.byteLength;
+    for (const [ok, b] of memBufs) { if (memBytes <= MEM_MAX || ok === k) break; memBufs.delete(ok); memBytes -= b.byteLength; }
+  }
+  const diskIdx = () => store.get('dp_stlidx', {});
+  async function diskPut(k, buf) {
+    if (buf.byteLength > DISK_FILE_MAX) return;
+    try { await vault.idb('readwrite', s => s.put(buf, k)); } catch { return; }
+    const idx = diskIdx(); idx[k] = [buf.byteLength, Date.now()];
+    let total = Object.values(idx).reduce((a, [b]) => a + b, 0);
+    const old = Object.entries(idx).sort((a, b) => a[1][1] - b[1][1]);
+    while (total > DISK_MAX && old.length) {
+      const [ok, [b]] = old.shift(); if (ok === k) continue;
+      delete idx[ok]; total -= b;
+      vault.idb('readwrite', s => s.delete(ok)).catch(() => {});
+    }
+    store.set('dp_stlidx', idx);
+  }
+  function diskTouch(k) { const idx = diskIdx(); if (idx[k]) { idx[k][1] = Date.now(); store.set('dp_stlidx', idx); } }
+  // Lấy STL: RAM → ổ đĩa → tải về. Nhiều nơi cùng xin một file thì dùng chung một lượt tải.
+  function getStl(f, { signal, onProgress } = {}) {
+    const k = stlKey(f);
+    const m = memBufs.get(k);
+    if (m) { memBufs.delete(k); memBufs.set(k, m); return Promise.resolve(m); }
+    let job = inflight.get(k);
+    if (!job) {
+      job = { ctrl: new AbortController(), waiters: 0, listeners: new Set(), got: 0, total: +f.size || 0 };
+      const j = job;
+      j.p = (async () => {
+        if (diskIdx()[k]) {
+          const hit = await idbGet(k);
+          if (hit && hit.byteLength) { diskTouch(k); return hit; }
+        }
+        const buf = await download(f, { signal: j.ctrl.signal, onProgress: (g, t) => { j.got = g; j.total = t; j.listeners.forEach(fn => fn(g, t)); } });
+        diskPut(k, buf);
+        return buf;
+      })();
+      j.p.then(buf => memPut(k, buf), () => {}).finally(() => { if (inflight.get(k) === j) inflight.delete(k); });
+      inflight.set(k, j);
+    }
+    const j = job;
+    j.waiters++;
+    if (onProgress) { j.listeners.add(onProgress); if (j.got) onProgress(j.got, j.total); }
+    return new Promise((res, rej) => {
+      let settled = false;
+      const done = () => { settled = true; j.listeners.delete(onProgress); if (signal) signal.removeEventListener('abort', onAbort); j.waiters--; };
+      const onAbort = () => {
+        if (settled) return; done();
+        if (j.waiters <= 0) { j.ctrl.abort(); if (inflight.get(k) === j) inflight.delete(k); }
+        rej(abortErr());
+      };
+      if (signal) { if (signal.aborted) return onAbort(); signal.addEventListener('abort', onAbort, { once: true }); }
+      j.p.then(b => { if (!settled) { done(); res(b); } }, e => { if (!settled) { done(); rej(e); } });
+    });
   }
 
   // ---------- thumbnails ----------
@@ -1143,6 +1263,10 @@
     $('#v3Name').textContent = title; $('#v3Path').textContent = ''; $('#v3Count').textContent = ''; v3Msg(''); v3Status('');
     v3El.hidden = false; document.body.style.overflow = 'hidden';
     if (v3.viewer) v3.viewer.setActive(true);
+    pauseThumbs();
+    if (v3.pre) v3.pre.abort();
+    v3.pre = new AbortController();
+    STL.preload().catch(() => {});
     buildV3Strip();
     if (assemble) assembleAll(); else showStl(index);
     if (status) v3Status(status);
@@ -1150,13 +1274,27 @@
   }
   function closeStl() {
     if (v3El.hidden) return;
+    v3.asm = null;
     v3El.hidden = true; document.body.style.overflow = ''; v3.token++; v3.session++;
     if (v3.ctrl) v3.ctrl.abort();
+    if (v3.pre) v3.pre.abort();
     if (v3.viewer) { v3.viewer.clear(); v3.viewer.setActive(false); }
+    showPh(null);
+    resumeThumbs();
+  }
+  // Ảnh thu nhỏ (nếu đã có) hiện mờ ở giữa trong lúc tải mô hình.
+  function showPh(url) { const ph = $('#v3Ph'); ph.hidden = !url; if (url) ph.src = url; else ph.removeAttribute('src'); }
+  // Xem xong phần này thì tải sẵn phần kế tiếp.
+  function prefetchNext() {
+    const n = v3.list.length; if (n < 2 || !v3.pre) return;
+    const nx = v3.list[(v3.index + 1) % n];
+    if (nx && nx.size <= 120 * MB && !memBufs.has(stlKey(nx))) getStl(nx, { signal: v3.pre.signal }).catch(() => {});
   }
   function buildV3Strip() {
     $('#v3Strip').replaceChildren(...v3.list.map((f, i) => {
-      const b = el('button', { type: 'button', title: [f.p, f.name].filter(Boolean).join(' / '), onclick: () => showStl(i) },
+      const b = el('button', { type: 'button', title: [f.p, f.name].filter(Boolean).join(' / '), onclick: () => (v3.asm ? toggleAsm(i) : showStl(i)) },
+        el('span', { class: 'solo', title: 'Xem riêng phần này', onclick: e => { e.stopPropagation(); showStl(i); } }, '🔍'),
+        el('span', { class: 'eye' }),
         el('span', { class: 'nm' }, f.name.replace(/\.stl$/i, '')), el('small', {}, fmtSize(f.size)));
       // Có sẵn ảnh thu nhỏ thì hiện kèm (không tải thêm gì).
       idbGet(thumbKey(f)).then(url => { if (url) b.prepend(el('img', { src: url, alt: '' })); });
@@ -1168,7 +1306,8 @@
     $('#v3Open').href = v3.folder ? driveFolderUrl(v3.folder.id) : (v3.list[0] ? driveFileUrl(v3.list[0].id) : '#');
   }
   function markStrip(i) {
-    [...$('#v3Strip').children].forEach((c, k) => c.classList.toggle('active', k === i || i === 'all'));
+    $('#v3Strip').classList.toggle('asm', i === 'all');
+    [...$('#v3Strip').children].forEach((c, k) => { c.classList.toggle('active', k === i || i === 'all'); c.classList.remove('off', 'variant', 'pending'); });
     const act = $('#v3Strip').children[i];
     if (act) act.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
   }
@@ -1182,29 +1321,41 @@
   async function showStl(i) {
     const n = v3.list.length; if (!n) return;
     v3.index = (i + n) % n;
+    v3.asm = null;
     const f = v3.list[v3.index], tok = ++v3.token;
     $('#v3Name').textContent = f.name;
     $('#v3Path').textContent = [v3.title, f.p].filter(Boolean).join(' / ');
     $('#v3Count').textContent = n > 1 ? `${v3.index + 1} / ${n}` : '';
     $('#v3Open').href = driveFileUrl(f.id);
     markStrip(v3.index); v3Status('');
-    v3Msg(`Đang tải ${f.name}…`);
+    const cached = memBufs.has(stlKey(f));
+    v3Msg(cached ? '' : `Đang tải ${f.name}…`);
     const viewer = await prepare(); if (!viewer || tok !== v3.token) return;
     const signal = v3.ctrl.signal;
+    if (!cached) {
+      viewer.clear(); showPh(null);
+      idbGet(thumbKey(f)).then(url => { if (url && tok === v3.token && !$('#v3Msg').hidden) showPh(url); });
+    }
+    const t0 = performance.now();
     try {
-      const buf = await download(f, { signal, onProgress: (got, total) => { if (tok === v3.token) v3Msg(`Đang tải ${f.name} — ${mb(got)}${total ? ' / ' + mb(total) : ''} MB`); } });
+      const buf = await getStl(f, { signal, onProgress: (got, total) => {
+        if (tok !== v3.token) return;
+        const sec = (performance.now() - t0) / 1000, speed = sec > 0.5 ? ` · ${(got / MB / sec).toFixed(1)} MB/s` : '';
+        v3Msg(`Đang tải ${f.name} — ${mb(got)}${total ? ' / ' + mb(total) : ''} MB${speed}`);
+      } });
       if (tok !== v3.token) return;
-      v3Msg('Đang dựng mô hình…');
-      await sleep(16);
+      if (!cached) { v3Msg('Đang dựng mô hình…'); await sleep(16); }
       viewer.clear();
       const tris = viewer.add(buf, 0);
       viewer.frame(); viewer.spin(v3.spin);
-      v3Msg('');
+      v3Msg(''); showPh(null);
+      prefetchNext();
       v3Status(`${tris.toLocaleString('vi-VN')} tam giác · ${fmtSize(f.size || buf.byteLength)} · kéo để xoay, cuộn để zoom, chuột phải để dời`);
       // Tiện thể lưu ảnh thu nhỏ cho lần sau (nếu chưa có).
       if (!(await idbGet(thumbKey(f)))) STL.thumb(buf).then(url => { idbPut(thumbKey(f), url); thumbMem.set(thumbKey(f), Promise.resolve(url)); }).catch(() => {});
     } catch (e) {
       if (isAbort(e) || tok !== v3.token) return;
+      showPh(null);
       v3Msg('Không tải được file: ' + errText(e), true);
     }
   }
@@ -1219,27 +1370,72 @@
     $('#v3Path').textContent = v3.title || '';
     $('#v3Count').textContent = '';
     markStrip('all'); v3Status('');
+    [...$('#v3Strip').children].forEach(c => c.classList.add('pending'));
     const viewer = await prepare(); if (!viewer || tok !== v3.token) return;
     const signal = v3.ctrl.signal;
-    viewer.clear(); viewer.spin(v3.spin);
-    let done = 0, base = 0, tris = 0, failed = 0;
-    for (let k = 0; k < n; k++) {
-      const f = list[k];
+    viewer.clear(); viewer.spin(v3.spin); showPh(null);
+    v3.asm = { on: new Map(), rival: new Map(), viewer };
+    // Tải 3 phần cùng lúc; phần nào xong trước thì đặt vào cảnh trước.
+    let done = 0, tris = 0, failed = 0, framed = false;
+    const got = new Array(n).fill(0);
+    const report = () => { if (tok === v3.token) v3Msg(`Đang ghép ${done}/${n} phần — ${mb(got.reduce((a, b) => a + b, 0))} / ${mb(total)} MB`); };
+    const lim = limiter(3);
+    await Promise.all(list.map((f, k) => lim(async () => {
+      if (tok !== v3.token) return;
       try {
-        const buf = await download(f, { signal, onProgress: got => { if (tok === v3.token) v3Msg(`Đang ghép ${k + 1}/${n}: ${f.name} — tổng ${mb(base + got)} / ${mb(total)} MB`); } });
+        const buf = await getStl(f, { signal, onProgress: g => { got[k] = g; report(); } });
         if (tok !== v3.token) return;
-        tris = viewer.add(buf, k);
-        if (k === 0 || k === n - 1 || k % 4 === 0) viewer.frame();
-        done++;
+        got[k] = buf.byteLength;
+        tris = viewer.add(buf, k); done++;
+        placeVariant(k);
+        if (!framed || done === n || done % 4 === 0) { viewer.frame(); framed = true; }
+        report();
       } catch (e) {
         if (isAbort(e) || tok !== v3.token) return;
         failed++;
       }
-      base += f.size || 0;
-    }
+    })));
+    if (tok !== v3.token) return;
     viewer.frame();
     v3Msg('');
-    v3Status(`Đã ghép ${done}/${n} phần · ${tris.toLocaleString('vi-VN')} tam giác${failed ? ` · ${failed} phần lỗi` : ''}`);
+    v3.asm.summary = `Đã ghép ${done}/${n} phần · ${tris.toLocaleString('vi-VN')} tam giác${failed ? ` · ${failed} phần lỗi` : ''}`;
+    asmStatus();
+  }
+  // Hai phần coi là "bản thay thế" của nhau (BodyA/BodyB, các kiểu mặt…) khi khối bao
+  // trùng nhau phần lớn và cỡ tương đương. Phần L/R hay mảnh cắt rời nằm cạnh nhau nên không bị tính.
+  const isVariant = (vw, a, b) => { const o = vw.overlap(a, b); return o.inter > 0.7 && o.ratio > 0.45; };
+  function setOn(k, on) {
+    const a = v3.asm; a.on.set(k, on); a.viewer.setVisible(k, on);
+    const c = $('#v3Strip').children[k];
+    if (c) { c.classList.remove('pending'); c.classList.toggle('off', !on); c.classList.toggle('variant', !on && a.rival.has(k)); }
+  }
+  // Phần mới tải xong: trùng chỗ với phần đang hiện thì chỉ giữ phần đứng trước trong danh sách.
+  function placeVariant(k) {
+    const a = v3.asm; if (!a) return;
+    const rivals = [...a.on.keys()].filter(j => a.on.get(j) && isVariant(a.viewer, k, j));
+    if (!rivals.length) { setOn(k, true); return; }
+    const first = Math.min(k, ...rivals);
+    for (const j of [k, ...rivals]) {
+      if (j === first) setOn(j, true);
+      else { a.rival.set(j, first); setOn(j, false); }
+    }
+    asmStatus();
+  }
+  // Bấm một phần khi đang ghép: đang hiện thì ẩn; đang ẩn thì hiện và ẩn các bản trùng chỗ với nó.
+  function toggleAsm(k) {
+    const a = v3.asm; if (!a || !a.viewer.has(k)) return;
+    if (a.on.get(k)) setOn(k, false);
+    else {
+      for (const j of a.on.keys()) if (j !== k && a.on.get(j) && isVariant(a.viewer, k, j)) { a.rival.set(j, k); setOn(j, false); }
+      a.rival.delete(k); setOn(k, true);
+    }
+    asmStatus();
+  }
+  function asmStatus() {
+    const a = v3.asm; if (!a) return;
+    const hidden = [...a.on].filter(([, on]) => !on).map(([k]) => v3.list[k].name.replace(/\.stl$/i, ''));
+    v3Status([a.summary || '', hidden.length ? `Đang ẩn: ${hidden.slice(0, 6).join(', ')}${hidden.length > 6 ? '…' : ''}` : '',
+      'Bấm từng phần bên dưới để ẩn/hiện · 🔍 để xem riêng'].filter(Boolean).join(' · '));
   }
   async function openStlFolder(id, name) {
     const pv = pvMem.get(id) || {};
