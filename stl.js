@@ -124,6 +124,9 @@ window.STL = (() => {
     controls.zoomToCursor = true;
     controls.screenSpacePanning = true;
     controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
+    // Chặn chế độ cuộn tự động của trình duyệt (biểu tượng ⊕) khi bấm chuột giữa lên khung 3D.
+    renderer.domElement.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); });
+    renderer.domElement.addEventListener('auxclick', e => { if (e.button === 1) e.preventDefault(); });
     const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
     renderer.domElement.addEventListener('dblclick', e => {
       const r = renderer.domElement.getBoundingClientRect();
