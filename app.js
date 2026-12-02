@@ -1246,7 +1246,7 @@
   }
 
   // ---------- xem STL 3D ----------
-  const v3 = { list: [], index: 0, token: 0, session: 0, viewer: null, ctrl: null, title: '', folder: null, spin: true };
+  const v3 = { list: [], index: 0, token: 0, session: 0, viewer: null, ctrl: null, title: '', folder: null, spin: store.get('dp_spin', false) };
   const v3El = $('#viewer3d');
   const sortStls = list => [...list].sort((a, b) => collator.compare(a.p || '', b.p || '') || collator.compare(a.name, b.name));
   const v3Msg = (text, err = false) => { const m = $('#v3Msg'); m.hidden = !text; m.textContent = text || ''; m.classList.toggle('err', err); };
@@ -1461,7 +1461,7 @@
   $('#v3Next').onclick = () => showStl(v3.index + 1);
   $('#v3All').onclick = () => assembleAll();
   $('#v3Reset').onclick = () => v3.viewer && v3.viewer.reset();
-  $('#v3Spin').onclick = () => { v3.spin = !v3.spin; if (v3.viewer) v3.viewer.spin(v3.spin); $('#v3Spin').classList.toggle('on', v3.spin); };
+  $('#v3Spin').onclick = () => { v3.spin = !v3.spin; store.set('dp_spin', v3.spin); if (v3.viewer) v3.viewer.spin(v3.spin); $('#v3Spin').classList.toggle('on', v3.spin); };
   $('#v3Spin').classList.toggle('on', v3.spin);
   document.addEventListener('keydown', e => {
     if (v3El.hidden) return;
