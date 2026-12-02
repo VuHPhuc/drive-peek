@@ -119,6 +119,23 @@ window.STL = (() => {
     controls.enableDamping = true; controls.dampingFactor = 0.12; controls.autoRotateSpeed = 2.2;
     // Không cho camera chạm đúng đỉnh/đáy: ở đó kéo ngang sẽ làm hình xoay tròn như bị nghiêng.
     controls.minPolarAngle = 0.12; controls.maxPolarAngle = Math.PI - 0.12;
+    // Cuộn thì zoom về phía con trỏ (tâm xoay đi theo chỗ đang nhìn); giữ chuột giữa hoặc chuột phải để dời
+    // khung lên/xuống/ngang khi đã zoom sâu quá; nháy đúp vào mô hình để lấy điểm đó làm tâm xoay.
+    controls.zoomToCursor = true;
+    controls.screenSpacePanning = true;
+    controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
+    const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+    renderer.domElement.addEventListener('dblclick', e => {
+      const r = renderer.domElement.getBoundingClientRect();
+      ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+      ray.setFromCamera(ndc, s.camera);
+      const hit = ray.intersectObjects(s.model.children.filter(m => m.visible), false)[0];
+      if (!hit) return;
+      // Dời camera theo cùng một đoạn: điểm vừa nháy về giữa khung và thành tâm xoay.
+      const d = hit.point.clone().sub(controls.target);
+      controls.target.add(d); s.camera.position.add(d);
+      controls.update();
+    });
     const scores = new Map(); let manual = null, hint = null;
     const applyOrient = () => {
       const auto = pickDown([...scores.values()], hint);
@@ -132,7 +149,13 @@ window.STL = (() => {
       s.camera.aspect = aspect(); s.camera.updateProjectionMatrix();
     };
     new ResizeObserver(resize).observe(host); resize();
-    const loop = () => { if (!active) return; controls.update(); renderer.render(s.scene, s.camera); raf = requestAnimationFrame(loop); };
+    // Mặt cắt gần đi theo khoảng cách tới tâm xoay, để zoom sát không bị cắt mất phần trước mặt.
+    const clip = () => {
+      const d = s.camera.position.distanceTo(controls.target);
+      const n = Math.max(d / 100, (s.camera.far || 1) / 1e6);
+      if (Math.abs(n - s.camera.near) > n * 0.05) { s.camera.near = n; s.camera.updateProjectionMatrix(); }
+    };
+    const loop = () => { if (!active) return; controls.update(); clip(); renderer.render(s.scene, s.camera); raf = requestAnimationFrame(loop); };
     loop();
     const meshes = new Map();
     return {

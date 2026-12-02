@@ -1390,7 +1390,7 @@
       viewer.frame(); viewer.spin(v3.spin);
       v3Msg(''); showPh(null);
       prefetchNext();
-      v3Status(`${tris.toLocaleString('vi-VN')} tam giác · ${fmtSize(f.size || buf.byteLength)} · kéo để xoay, cuộn để zoom, chuột phải để dời`);
+      v3Status(`${tris.toLocaleString('vi-VN')} tam giác · ${fmtSize(f.size || buf.byteLength)} · kéo để xoay, cuộn để zoom, chuột giữa/phải để dời, nháy đúp để chọn tâm xoay`);
       // Tiện thể lưu ảnh thu nhỏ cho lần sau (nếu chưa có).
       if (!(await idbGet(thumbKey(f)))) STL.thumb(buf).then(url => { idbPut(thumbKey(f), url); thumbMem.set(thumbKey(f), Promise.resolve(url)); }).catch(() => {});
     } catch (e) {
