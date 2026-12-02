@@ -231,7 +231,7 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 /* lightbox */
 .lightbox {
   position: fixed; inset: 0; z-index: 100; background: rgba(10,10,12,.96); color: #eee;
-  display: grid; grid-template-rows: auto 1fr auto auto;
+  display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto;
 }
 .lightbox[hidden] { display: none; }
 .lb-top { display: flex; align-items: center; gap: 8px; padding: 10px 12px 10px 18px; }
@@ -246,8 +246,14 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 }
 .lb-btn:hover { background: rgba(255,255,255,.12); }
 .lb-btn svg { width: 20px; height: 20px; }
-.lb-stage { position: relative; min-height: 0; display: grid; place-items: center; padding: 0 64px; }
-.lb-stage img { max-width: 100%; max-height: 100%; object-fit: contain; user-select: none; transition: filter .2s; }
+.lb-stage { position: relative; min-height: 0; display: grid; place-items: center; padding: 0 64px; overflow: hidden; }
+/* Ảnh luôn vừa khung; zoom/kéo bằng transform (cuộn chuột, nháy đúp, kéo, hai ngón tay). */
+.lb-stage img { width: 100%; height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none;
+  transition: filter .2s; transform-origin: 0 0; touch-action: none; cursor: zoom-in; }
+.lb-stage img.zoomed { cursor: grab; }
+.lb-stage img.dragging { cursor: grabbing; }
+.lb-stage img.anim { transition: filter .2s, transform .18s ease-out; }
+.lb-zoom { width: auto; min-width: 52px; padding: 0 8px; border-radius: 20px; font-size: 13px; font-variant-numeric: tabular-nums; }
 .lb-stage img.loading { filter: blur(6px) brightness(.85); }
 .lb-empty { color: #bbb; font-size: 16px; text-align: center; }
 .lb-nav {
@@ -278,6 +284,7 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
   main { padding: 0 12px 40px; }
   .grid { gap: 10px; grid-template-columns: repeat(auto-fill, minmax(min(var(--card-min), 46%), 1fr)); }
   .lb-stage { padding: 0 8px; }
+  #lbZoomOut, #lbZoomIn { display: none; }
   .lb-nav { display: none; }
   .hero h1 { font-size: 25px; }
 }

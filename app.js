@@ -1211,6 +1211,7 @@
     $('#lbPath').textContent = [lb.title, f.p].filter(Boolean).join(' / ');
     $('#lbCount').textContent = `${lb.index + 1} / ${n}`;
     $('#lbOpen').href = driveFileUrl(f.id);
+    zoomReset(false);
     // Hiện ảnh nhỏ (đã có trong cache) trước, rồi thay bằng ảnh nét.
     const small = thumbSrcs(f, 360), big = thumbSrcs(f, 1800);
     const tok = lb.token + ':' + lb.index; lbImg.dataset.tok = tok;
@@ -1658,6 +1659,73 @@
     else if (e.key === 'ArrowRight') showStl(v3.index + 1);
   });
 
+  // ---------- zoom ảnh ----------
+  const zm = { s: 1, x: 0, y: 0 };
+  const ZMAX = 10;
+  function zoomApply(anim) {
+    lbImg.classList.toggle('anim', !!anim);
+    lbImg.style.transform = zm.s === 1 ? '' : `translate(${zm.x}px, ${zm.y}px) scale(${zm.s})`;
+    lbImg.classList.toggle('zoomed', zm.s > 1);
+    $('#lbZoomFit').textContent = Math.round(zm.s * 100) + '%';
+  }
+  function zoomClamp() {
+    // Không cho kéo ảnh ra hẳn ngoài khung.
+    const w = lbImg.offsetWidth, h = lbImg.offsetHeight;
+    zm.x = Math.min(0, Math.max(w - w * zm.s, zm.x));
+    zm.y = Math.min(0, Math.max(h - h * zm.s, zm.y));
+  }
+  function zoomReset(anim = true) { zm.s = 1; zm.x = 0; zm.y = 0; zoomApply(anim); }
+  // Zoom tới mức ns, giữ nguyên điểm (cx, cy) trên màn hình.
+  function zoomAt(cx, cy, ns, anim) {
+    ns = Math.min(ZMAX, Math.max(1, ns));
+    if (ns === 1) return zoomReset(anim);
+    const r = lbImg.getBoundingClientRect(), bx = r.left - zm.x, by = r.top - zm.y;
+    const px = (cx - bx - zm.x) / zm.s, py = (cy - by - zm.y) / zm.s;
+    zm.x = cx - bx - ns * px; zm.y = cy - by - ns * py; zm.s = ns;
+    zoomClamp(); zoomApply(anim);
+  }
+  const zoomCenter = (f) => { const r = lbImg.getBoundingClientRect(); zoomAt(r.left + r.width / 2, r.top + r.height / 2, zm.s * f, true); };
+  $('#lbZoomIn').onclick = () => zoomCenter(1.5);
+  $('#lbZoomOut').onclick = () => zoomCenter(1 / 1.5);
+  $('#lbZoomFit').onclick = () => zoomReset();
+  $('.lb-stage', lbEl).addEventListener('wheel', e => {
+    if (lbImg.hidden) return;
+    e.preventDefault();
+    zoomAt(e.clientX, e.clientY, zm.s * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0018)));
+  }, { passive: false });
+  lbImg.addEventListener('dblclick', e => { if (zm.s > 1) zoomReset(); else zoomAt(e.clientX, e.clientY, 2.5, true); });
+  // Kéo bằng chuột / một ngón khi đã zoom; hai ngón để zoom.
+  const pts = new Map(); let pinch = null, drag = null;
+  lbImg.addEventListener('pointerdown', e => {
+    if (e.button > 1) return;
+    e.preventDefault(); lbImg.setPointerCapture(e.pointerId);
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 2) {
+      const [a, b] = [...pts.values()];
+      pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, s: zm.s }; drag = null;
+    } else if (pts.size === 1) drag = { x: e.clientX, y: e.clientY, zx: zm.x, zy: zm.y, moved: false };
+  });
+  lbImg.addEventListener('pointermove', e => {
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch && pts.size === 2) {
+      const [a, b] = [...pts.values()];
+      zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, pinch.s * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d);
+    } else if (drag && zm.s > 1) {
+      zm.x = drag.zx + e.clientX - drag.x; zm.y = drag.zy + e.clientY - drag.y;
+      if (Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) > 3) drag.moved = true;
+      lbImg.classList.add('dragging'); zoomClamp(); zoomApply(false);
+    }
+  });
+  const ptrEnd = e => {
+    pts.delete(e.pointerId); lbImg.classList.remove('dragging');
+    if (pts.size < 2) pinch = null;
+    if (!pts.size) drag = null;
+  };
+  lbImg.addEventListener('pointerup', ptrEnd);
+  lbImg.addEventListener('pointercancel', ptrEnd);
+  window.addEventListener('resize', () => { if (!lbEl.hidden) zoomReset(false); });
+
   $('#lbClose').onclick = closeLightbox;
   $('#lbPrev').onclick = () => show(lb.index - 1);
   $('#lbNext').onclick = () => show(lb.index + 1);
@@ -1668,9 +1736,14 @@
     if (e.key === 'Escape') closeLightbox();
     else if (e.key === 'ArrowLeft') show(lb.index - 1);
     else if (e.key === 'ArrowRight') show(lb.index + 1);
+    else if (e.key === '+' || e.key === '=') zoomCenter(1.5);
+    else if (e.key === '-' || e.key === '_') zoomCenter(1 / 1.5);
+    else if (e.key === '0') zoomReset();
   });
+  // Vuốt ngang để đổi ảnh — chỉ khi chưa zoom và chỉ một ngón.
   let tx = null;
-  lbEl.addEventListener('touchstart', e => { tx = e.touches[0].clientX; }, { passive: true });
+  lbEl.addEventListener('touchstart', e => { tx = zm.s === 1 && e.touches.length === 1 ? e.touches[0].clientX : null; }, { passive: true });
+  lbEl.addEventListener('touchmove', e => { if (e.touches.length > 1 || zm.s > 1) tx = null; }, { passive: true });
   lbEl.addEventListener('touchend', e => {
     if (tx == null) return; const dx = e.changedTouches[0].clientX - tx; tx = null;
     if (Math.abs(dx) > 50 && e.target.closest('.lb-stage')) show(lb.index + (dx < 0 ? 1 : -1));
