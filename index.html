@@ -7,6 +7,12 @@
 <meta name="description" content="Xem thư mục Google Drive được chia sẻ, kèm ảnh xem trước bên trong từng thư mục.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%231a73e8' d='M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z'/%3E%3Ccircle cx='12' cy='13' r='3.2' fill='%23fff'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
 </head>
 <body>
 <header class="topbar">
@@ -16,7 +22,7 @@
   </a>
   <form id="openForm" class="linkbox" autocomplete="off">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.9 12a3.1 3.1 0 0 1 3.1-3.1h4V7H7a5 5 0 0 0 0 10h4v-1.9H7A3.1 3.1 0 0 1 3.9 12zM8 13h8v-2H8v2zm9-6h-4v1.9h4a3.1 3.1 0 0 1 0 6.2h-4V17h4a5 5 0 0 0 0-10z"/></svg>
-    <input id="linkInput" placeholder="Dán link thư mục Google Drive được chia sẻ…" spellcheck="false">
+    <input id="linkInput" placeholder="Dán link thư mục Drive, hoặc gõ tên để tìm…" spellcheck="false">
     <button type="submit">Mở</button>
   </form>
   <button id="authBtn" class="auth-btn" type="button">Đăng nhập Google</button>
@@ -33,6 +39,13 @@
       <option value="name">Tên A → Z</option>
       <option value="name-desc">Tên Z → A</option>
       <option value="modified">Mới sửa nhất</option>
+    </select>
+    <select id="tagFilter" aria-label="Lọc theo nhãn">
+      <option value="">Mọi nhãn</option>
+      <option value="fav">★ Yêu thích</option>
+      <option value="want">🖨 Muốn in</option>
+      <option value="done">✓ Đã in</option>
+      <option value="none">Chưa gắn nhãn</option>
     </select>
     <label class="size" title="Cỡ ô">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h8v8H3zm10 0h8v8h-8zM3 13h8v8H3zm10 0h8v8h-8z"/></svg>
@@ -92,6 +105,7 @@
   <div class="lb-top">
     <div class="lb-title"><b id="lbName"></b><span id="lbPath"></span></div>
     <span id="lbCount" class="lb-count"></span>
+    <button id="lbStl" class="lb-pill" hidden></button>
     <a id="lbOpen" class="lb-btn" target="_blank" rel="noopener" title="Mở trên Drive">↗</a>
     <button id="lbGo" class="lb-btn" title="Vào thư mục này" hidden>
       <svg viewBox="0 0 24 24"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/></svg>
@@ -108,7 +122,28 @@
   <div class="lb-strip" id="lbStrip"></div>
 </div>
 
+<div id="viewer3d" class="lightbox v3d" hidden>
+  <div class="lb-top">
+    <div class="lb-title"><b id="v3Name"></b><span id="v3Path"></span></div>
+    <span id="v3Count" class="lb-count"></span>
+    <button id="v3All" class="lb-pill" title="Tải và ghép tất cả các phần vào một cảnh">🧩 Ghép tất cả</button>
+    <button id="v3Spin" class="lb-btn" title="Tự xoay">⟳</button>
+    <button id="v3Reset" class="lb-btn" title="Đặt lại góc nhìn">⌖</button>
+    <a id="v3Open" class="lb-btn" target="_blank" rel="noopener" title="Mở trên Drive">↗</a>
+    <button id="v3Close" class="lb-btn" title="Đóng (Esc)">✕</button>
+  </div>
+  <div class="lb-stage v3-stage">
+    <div id="v3Canvas" class="v3-canvas"></div>
+    <div id="v3Msg" class="v3-msg" hidden></div>
+    <button class="lb-nav prev" id="v3Prev" aria-label="Phần trước">‹</button>
+    <button class="lb-nav next" id="v3Next" aria-label="Phần sau">›</button>
+  </div>
+  <div class="lb-status" id="v3Status"></div>
+  <div class="v3-strip" id="v3Strip"></div>
+</div>
+
 <script src="config.js"></script>
+<script src="stl.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

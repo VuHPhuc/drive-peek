@@ -8,11 +8,15 @@
   // Ảnh xem trước trên ô thư mục: dò tối đa 3 tầng con, tối đa 30 thư mục con mỗi ô.
   const PREVIEW = { max: 12, depth: 3, calls: 30 };
   // "Xem nhanh": dò kỹ hơn để lấy hết ảnh trong thư mục.
-  const FULL = { max: 500, depth: 6, calls: 400 };
+  const FULL = { max: 500, depth: 6, calls: 400, stl: 400 };
   // Số thư mục gộp chung vào một lần gọi API.
   const BATCH_PARENTS = 40;
   const CACHE_TTL = 24 * 3600e3;
-  const CACHE_PREFIX = 'dp_pv:';
+  const CACHE_PREFIX = 'dp_pv2:';
+  // STL nhỏ hơn mức này mới tự tạo ảnh thu nhỏ (phải tải cả file về để vẽ).
+  const STL_THUMB_MAX = 40 * 2 ** 20;
+  const TAGS = { fav: '★ Yêu thích', want: '🖨 Muốn in', done: '✓ Đã in' };
+  const TAG_SHORT = { fav: '★', want: 'Muốn in', done: 'Đã in' };
   const collator = new Intl.Collator('vi', { numeric: true, sensitivity: 'base' });
 
   const ICON_FOLDER = '<svg viewBox="0 0 24 24"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/></svg>';
@@ -111,6 +115,8 @@
   const driveFileUrl = id => `https://drive.google.com/file/d/${id}/view`;
   const isVisual = f => (f.mimeType || '').startsWith('image/') || (f.hasThumbnail && (f.mimeType || '').startsWith('video/'));
   const extOf = name => { const m = /\.([a-z0-9]{1,6})$/i.exec(name || ''); return m ? m[1].toUpperCase() : 'KHÁC'; };
+  const isStl = f => /\.stl$/i.test(f.name || '') && (f.mimeType || '') !== FOLDER;
+  const fold = s => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/gi, 'd').toLowerCase();
   const fmtSize = b => { b = +b; if (!b) return ''; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; } return `${b.toFixed(b < 10 && i ? 1 : 0)} ${u[i]}`; };
 
   class AppError extends Error {
@@ -121,7 +127,7 @@
   function errText(e) {
     if (!e) return 'Lỗi không rõ';
     if (e.code === 'nokey') return 'Chưa có Google API key hoặc chưa đăng nhập Google. Bấm ⚙ để cài đặt.';
-    if (e.code === 401 || e.code === 'expired') return 'Phiên đăng nhập Google đã hết hạn — bấm "Đăng nhập Google" lại.';
+    if (e.code === 401 || e.code === 'expired') return 'Phiên đăng nhập Google vừa hết hạn — bấm vào bất kỳ đâu trên trang để tự gia hạn.';
     const m = (e.message || '') + ' ' + e.reason;
     if (e.code === 404 && !signedIn()) return 'Không mở được thư mục này: thư mục đang riêng tư (chưa chia sẻ "Bất kỳ ai có đường liên kết") hoặc link sai. Nếu đây là Drive của bạn, hãy bấm "Đăng nhập Google".';
     if (/API key not valid|keyInvalid/i.test(m)) return 'API key không hợp lệ. Kiểm tra lại trong ⚙.';
@@ -167,7 +173,8 @@
   // ---------- Đăng nhập Google (để xem Drive riêng) ----------
   const SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
   const auth = { token: null, exp: 0, email: '' };
-  { const t = store.get('dp_tok'); if (t && t.exp > Date.now() + 60e3) Object.assign(auth, t); }
+  // Giữ cả token đã hết hạn để biết người dùng từng đăng nhập (sẽ tự gia hạn).
+  { const t = store.get('dp_tok'); if (t && t.token) Object.assign(auth, t); }
   const signedIn = () => !!auth.token && auth.exp > Date.now() + 30e3;
   let gsiPromise = null;
   function loadGsi() {
@@ -179,66 +186,147 @@
       document.head.append(s);
     }));
   }
+  // Xin access token qua cửa sổ Google. extra.prompt = '' → nếu đã cấp quyền trước đó thì
+  // cửa sổ tự đóng ngay, không phải bấm gì.
+  function requestToken(extra = {}) {
+    return new Promise((res, rej) => {
+      google.accounts.oauth2.initTokenClient({
+        client_id: getClientId(), scope: SCOPE,
+        callback: r => {
+          if (r.error) return rej(new Error(r.error_description || r.error));
+          auth.token = r.access_token;
+          auth.exp = Date.now() + (Number(r.expires_in || 3600) - 60) * 1000;
+          res();
+        },
+        error_callback: e => rej(new Error(e.type === 'popup_closed' ? 'Đã đóng cửa sổ đăng nhập' : (e.message || e.type))),
+      }).requestAccessToken(extra);
+    });
+  }
+  let renewing = null;
   async function signIn() {
+    if (renewing) return renewing;
     const cid = getClientId();
     if (!cid) { openSettings(); flash('Cần nhập OAuth Client ID trong ⚙ trước khi đăng nhập.'); return; }
     try {
       await loadGsi();
-      await new Promise((res, rej) => {
-        google.accounts.oauth2.initTokenClient({
-          client_id: cid, scope: SCOPE,
-          callback: r => {
-            if (r.error) return rej(new Error(r.error_description || r.error));
-            auth.token = r.access_token;
-            auth.exp = Date.now() + (Number(r.expires_in || 3600) - 60) * 1000;
-            res();
-          },
-          error_callback: e => rej(new Error(e.type === 'popup_closed' ? 'Đã đóng cửa sổ đăng nhập' : (e.message || e.type))),
-        }).requestAccessToken();
-      });
+      await requestToken();
       try {
         const about = await api('', { fields: 'user(emailAddress)' }, { base: 'https://www.googleapis.com/drive/v3/about' });
         auth.email = (about.user && about.user.emailAddress) || '';
       } catch { /* không quan trọng */ }
-      store.set('dp_tok', { token: auth.token, exp: auth.exp, email: auth.email });
+      saveToken();
       resetData(); updateAuthUi();
       if (!location.hash.replace(/^#\/?/, '')) go(['root']); else route();
     } catch (e) { flash('Đăng nhập không thành công: ' + e.message); }
   }
+  function saveToken() {
+    store.set('dp_tok', { token: auth.token, exp: auth.exp, email: auth.email });
+    scheduleRenew();
+  }
+  // Tự gia hạn: trình duyệt chỉ cho mở cửa sổ Google khi người dùng vừa bấm/chạm,
+  // nên khi token sắp hết (còn < 5 phút) hoặc đã hết, lần bấm kế tiếp ở bất kỳ đâu
+  // sẽ lặng lẽ xin token mới (cửa sổ tự đóng ngay).
+  let renewTimer = null, armed = false;
+  function scheduleRenew() {
+    clearTimeout(renewTimer);
+    if (!auth.token || !getClientId()) return;
+    const wait = auth.exp - Date.now() - 5 * 60e3;
+    if (wait <= 0) armRenew(); else renewTimer = setTimeout(armRenew, Math.min(wait, 2 ** 31 - 1));
+  }
+  function armRenew() {
+    if (armed || !auth.token) return;
+    armed = true;
+    loadGsi().catch(() => {});
+    document.addEventListener('pointerdown', onRenewGesture, true);
+    document.addEventListener('keydown', onRenewGesture, true);
+  }
+  function disarmRenew() {
+    armed = false;
+    document.removeEventListener('pointerdown', onRenewGesture, true);
+    document.removeEventListener('keydown', onRenewGesture, true);
+  }
+  function onRenewGesture(e) {
+    if (e.type === 'keydown' && !['Enter', ' '].includes(e.key)) return;
+    if (!window.google || !google.accounts || !google.accounts.oauth2) return; // GSI chưa tải xong: đợi lần bấm sau
+    if (e.target.closest && e.target.closest('#signOutBtn')) return;
+    disarmRenew();
+    const wasBlocked = !signedIn();
+    renewing = requestToken({ prompt: '', login_hint: auth.email || undefined })
+      .then(() => {
+        saveToken(); updateAuthUi();
+        if (wasBlocked) { resetData(); route(); }
+        flash('Đã tự gia hạn đăng nhập Google ✓', 'ok');
+      })
+      .catch(() => { if (!signedIn()) armRenew(); })
+      .finally(() => { renewing = null; });
+  }
   function signOut() {
     if (auth.token && window.google && google.accounts && google.accounts.oauth2) google.accounts.oauth2.revoke(auth.token, () => {});
     Object.assign(auth, { token: null, exp: 0, email: '' });
+    clearTimeout(renewTimer); disarmRenew();
     store.del('dp_tok'); resetData(); updateAuthUi(); go([]);
   }
 
   // ---------- Drive API ----------
+  // Gắn quyền truy cập (token đăng nhập hoặc API key) vào một request.
+  async function authed(base, path, params) {
+    if (renewing) await renewing.catch(() => {});
+    const key = getKey();
+    const headers = {};
+    const all = { ...params };
+    if (signedIn()) headers.Authorization = 'Bearer ' + auth.token;
+    else if (auth.token) { armRenew(); throw new AppError('expired'); }
+    else if (key) all.key = key;
+    else throw new AppError('nokey');
+    if (base === API) all.supportsAllDrives = true;
+    const u = new URL(base + path);
+    for (const [k, v] of Object.entries(all)) u.searchParams.set(k, v);
+    if (state.rkeys.size) headers['X-Goog-Drive-Resource-Keys'] = [...state.rkeys].slice(-40).map(([i, k]) => `${i}/${k}`).join(',');
+    return { u, headers };
+  }
+  async function errorFrom(r) {
+    let body = {};
+    try { body = await r.json(); } catch { /* ignore */ }
+    const err = body.error || {};
+    const reason = (err.errors && err.errors[0] && err.errors[0].reason) || err.status || '';
+    return new AppError(r.status, err.message, reason);
+  }
+  // Tải nội dung file (dùng cho STL), báo tiến độ.
+  async function download(f, { signal, onProgress } = {}) {
+    const { u, headers } = await authed(API, '/' + f.id, { alt: 'media' });
+    const r = await fetch(u, { headers, signal });
+    if (!r.ok) {
+      const e = await errorFrom(r);
+      if (r.status === 401 && headers.Authorization) { auth.exp = 0; updateAuthUi(); armRenew(); }
+      throw e;
+    }
+    const total = +r.headers.get('content-length') || +f.size || 0;
+    if (!r.body || !onProgress) return r.arrayBuffer();
+    const reader = r.body.getReader(); const chunks = []; let got = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value); got += value.length; onProgress(got, total);
+    }
+    const out = new Uint8Array(got); let o = 0;
+    for (const c of chunks) { out.set(c, o); o += c.length; }
+    return out.buffer;
+  }
+
   async function api(path, params = {}, { signal, queued = false, base = API } = {}) {
     const run = async () => {
       if (signal && signal.aborted) throw new DOMException('aborted', 'AbortError');
-      const key = getKey();
-      const headers = {};
-      const all = { ...params };
-      if (signedIn()) headers.Authorization = 'Bearer ' + auth.token;
-      else if (auth.token) throw new AppError('expired');
-      else if (key) all.key = key;
-      else throw new AppError('nokey');
-      if (base === API) all.supportsAllDrives = true;
-      const u = new URL(base + path);
-      for (const [k, v] of Object.entries(all)) u.searchParams.set(k, v);
-      if (state.rkeys.size) headers['X-Goog-Drive-Resource-Keys'] = [...state.rkeys].slice(-40).map(([i, k]) => `${i}/${k}`).join(',');
+      const { u, headers } = await authed(base, path, params);
       for (let attempt = 0; ; attempt++) {
         const r = await fetch(u, { headers, signal });
         if (r.ok) return r.json();
-        let body = {};
-        try { body = await r.json(); } catch { /* ignore */ }
-        const err = body.error || {};
-        const reason = (err.errors && err.errors[0] && err.errors[0].reason) || err.status || '';
-        if ((r.status === 429 || r.status >= 500 || /rateLimit/i.test(reason)) && attempt < 4) {
+        const e = await errorFrom(r);
+        if ((r.status === 429 || r.status >= 500 || /rateLimit/i.test(e.reason)) && attempt < 4) {
           await sleep(700 * 2 ** attempt + Math.random() * 500);
           continue;
         }
-        if (r.status === 401 && headers.Authorization) { auth.exp = 0; updateAuthUi(); }
-        throw new AppError(r.status, err.message, reason);
+        if (r.status === 401 && headers.Authorization) { auth.exp = 0; updateAuthUi(); armRenew(); }
+        throw e;
       }
     };
     return queued ? limit(run) : run();
@@ -349,12 +437,24 @@
     return 1;
   }
   const slim = (f, p) => ({ id: f.id, name: f.name, t: f.thumbnailLink || '', p, v: (f.mimeType || '').startsWith('video/') ? 1 : 0 });
+  const slimStl = (f, p) => ({ id: f.id, name: f.name, size: +f.size || 0, m: f.modifiedTime || '', p });
+  // Chọn file STL làm ảnh đại diện cho thư mục: ưu tiên bản ghép sẵn, rồi đầu, rồi thân.
+  function pickStl(stls) {
+    const ok = stls.filter(s => s.size > 0 && s.size <= STL_THUMB_MAX);
+    const score = s => /full|merged?|complete|whole|assembl|combined|preview|all.?in.?one|together/i.test(s.name) ? 0
+      : /head|face|bust/i.test(s.name) ? 1
+      : /body|torso|chest/i.test(s.name) ? 2
+      : /base|stand|support|peg|pin|magnet|test|key|plate/i.test(s.name) ? 9 : 5;
+    ok.sort((a, b) => score(a) - score(b) || b.size - a.size);
+    return ok[0] || null;
+  }
 
   // Duyệt theo từng tầng: tìm ảnh ở thư mục hiện tại trước, rồi cả tầng thư mục con
   // cùng lúc (các yêu cầu được gộp thành vài lần gọi API).
   async function findImages(rootId, lim, opts) {
     const o = { ...opts, batch: true };
-    const images = []; const exts = {};
+    const images = []; const exts = {}; const stls = [];
+    const stats = { stl: 0, bytes: 0, lys: 0, ctb: 0, arc: 0 };
     let folders = 0, files = 0, calls = 0, depth = 0;
     let level = [{ id: rootId, path: '' }];
     let leftover = false;
@@ -374,6 +474,11 @@
         for (const f of kids) {
           if (f.mimeType === FOLDER) { subs.push(f); if (depth === 0) folders++; continue; }
           if (depth === 0) files++;
+          stats.bytes += +f.size || 0;
+          if (isStl(f)) { stats.stl++; if (stls.length < (lim.stl || 60)) stls.push(slimStl(f, n.path)); }
+          else if (/\.(lys|lychee)$/i.test(f.name)) stats.lys++;
+          else if (/\.(ctb|chitubox|cbddlp)$/i.test(f.name)) stats.ctb++;
+          else if (/\.(zip|rar|7z)$/i.test(f.name)) stats.arc++;
           if (isVisual(f)) { if (images.length < lim.max) images.push(slim(f, n.path)); }
           else if (depth === 0) { const x = extOf(f.name); exts[x] = (exts[x] || 0) + 1; }
         }
@@ -387,7 +492,7 @@
       level = next;
     }
     if (level.length && calls >= lim.calls) leftover = true;
-    return { images, exts, folders, files, truncated: images.length >= lim.max || leftover };
+    return { images, exts, folders, files, stls, stats, truncated: images.length >= lim.max || leftover };
   }
 
   // Kết quả khi đăng nhập và khi dùng API key được lưu riêng (quyền xem khác nhau).
@@ -407,18 +512,54 @@
   }
   function resetData() { pvMem.clear(); listCache.clear(); metaCache.clear(); }
   function clearCache() {
-    store.keys().filter(k => k.startsWith(CACHE_PREFIX)).forEach(k => store.del(k));
+    store.keys().filter(k => k.startsWith('dp_pv')).forEach(k => store.del(k));
+    thumbMem.clear();
+    vault.idb('readwrite', s => {
+      const r = s.getAllKeys();
+      r.onsuccess = () => r.result.filter(k => String(k).startsWith('th:')).forEach(k => s.delete(k));
+      return r;
+    }).catch(() => {});
     resetData();
   }
+  // Bản cũ lưu cache dạng khác: dọn đi.
+  store.keys().filter(k => k.startsWith('dp_pv:')).forEach(k => store.del(k));
 
   async function preview(id, opts) {
     if (pvMem.has(id)) return pvMem.get(id);
     const c = cacheGet(id);
     if (c) { pvMem.set(id, c); return c; }
     const r = await findImages(id, PREVIEW, opts);
-    const v = { images: r.images.slice(0, 4), count: r.images.length, more: r.truncated, exts: r.exts, folders: r.folders, files: r.files };
+    const v = {
+      images: r.images.slice(0, 4), count: r.images.length, more: r.truncated, exts: r.exts,
+      folders: r.folders, files: r.files, stats: r.stats, stl: pickStl(r.stls),
+    };
     pvMem.set(id, v); cacheSet(id, v);
     return v;
+  }
+
+  // ---------- ảnh thu nhỏ STL (vẽ bằng three.js, lưu trong IndexedDB) ----------
+  const thumbMem = new Map();
+  const thumbLimit = limiter(2);
+  const thumbKey = f => `th:${f.id}:${f.m || f.modifiedTime || ''}`;
+  const idbGet = k => vault.idb('readonly', s => s.get(k)).catch(() => null);
+  const idbPut = (k, v) => vault.idb('readwrite', s => s.put(v, k)).catch(() => {});
+  function stlThumb(f, wanted) {
+    const k = thumbKey(f);
+    if (thumbMem.has(k)) return thumbMem.get(k);
+    const p = (async () => {
+      const hit = await idbGet(k);
+      if (hit) return hit;
+      if (!(+f.size > 0) || +f.size > STL_THUMB_MAX) throw new AppError('toobig');
+      return thumbLimit(async () => {
+        if (wanted && !wanted()) throw new DOMException('skip', 'AbortError');
+        const url = await STL.thumb(await download(f));
+        idbPut(k, url);
+        return url;
+      });
+    })();
+    thumbMem.set(k, p);
+    p.catch(e => { if (isAbort(e) || e.code !== 'toobig') thumbMem.delete(k); });
+    return p;
   }
 
   // ---------- thumbnails ----------
@@ -454,17 +595,28 @@
   }
   const go = path => { location.hash = '#/' + path.join('/'); };
 
+  // Ô trên cùng: dán link thì mở thư mục, gõ chữ thường thì tìm theo tên.
   function openLink(text) {
+    text = (text || '').trim();
     const p = parseLink(text);
-    if (!p) { flash('Link không đúng dạng thư mục Google Drive.'); return; }
+    // Chỉ coi là link/ID khi là URL hoặc chuỗi ID dài kiểu Drive (≥ 25 ký tự).
+    if (!p || !(/^https?:/i.test(text) || /^[\w-]{25,}$/.test(text))) {
+      if (text.length < 2) { flash('Dán link thư mục Google Drive, hoặc gõ ít nhất 2 ký tự để tìm.'); return; }
+      $('#linkInput').value = '';
+      location.hash = '#/find/' + encodeURIComponent(text);
+      return;
+    }
     if (p.rk) addRk(p.id, p.rk, true);
     $('#linkInput').value = '';
     go([p.id]);
   }
 
   function route() {
-    const ids = location.hash.replace(/^#\/?/, '').split('/').filter(isId);
-    closeLightbox();
+    const h = location.hash.replace(/^#\/?/, '');
+    closeLightbox(); closeStl(); closeTagMenu();
+    if (h.startsWith('find/')) return renderSearch(decodeURIComponent(h.slice(5)));
+    if (h === 'tagged') return renderTagged();
+    const ids = h.split('/').filter(isId);
     if (!ids.length) return renderHome();
     renderFolder(ids);
   }
@@ -472,9 +624,10 @@
   // ---------- views ----------
   const main = $('#main');
 
-  function flash(msg) {
+  function flash(msg, kind = 'error') {
     let t = $('#flash');
-    if (!t) { t = el('div', { id: 'flash', class: 'notice error', style: 'position:fixed;left:50%;bottom:20px;transform:translateX(-50%);z-index:200;max-width:90vw' }); document.body.append(t); }
+    if (!t) { t = el('div', { id: 'flash', style: 'position:fixed;left:50%;bottom:20px;transform:translateX(-50%);z-index:300;max-width:90vw' }); document.body.append(t); }
+    t.className = 'notice ' + (kind === 'ok' ? 'ok' : 'error');
     t.textContent = msg; t.hidden = false;
     clearTimeout(t._h); t._h = setTimeout(() => { t.hidden = true; }, 3500);
   }
@@ -489,10 +642,16 @@
       el('div', { class: 'grow' }, text || [el('b', {}, 'Xem Drive của riêng bạn: '), 'đăng nhập Google (chỉ quyền đọc) để duyệt cả thư mục riêng tư, không cần dán link.']),
       el('button', { class: 'primary-btn', onclick: signIn }, 'Đăng nhập Google'));
   }
-  function myDriveTiles() {
-    return el('div', { class: 'tiles' },
+  const ICON_CUBE = '<svg viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5zm0 2.3 6.5 3.6L12 11.5 5.5 7.9 12 4.3zM5 9.6l6 3.3v6.6l-6-3.3V9.6zm8 9.9v-6.6l6-3.3v6.6l-6 3.3z"/></svg>';
+  const ICON_TAG ='<svg viewBox="0 0 24 24"><path d="M12 17.3l6.2 3.7-1.6-7 5.4-4.7-7.1-.6L12 2 9.1 8.7 2 9.3l5.4 4.7-1.6 7z"/></svg>';
+  function homeTiles() {
+    const nTag = Object.keys(tagsAll()).length;
+    const tiles = [];
+    if (auth.token) tiles.push(
       el('a', { href: '#/root', class: 'tile', html: ICON_FOLDER }, el('b', {}, 'Drive của tôi'), el('small', {}, auth.email || 'Thư mục của bạn')),
       el('a', { href: '#/shared', class: 'tile', html: '<svg viewBox="0 0 24 24"><path d="M16 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm-8 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0 2c-2.3 0-7 1.2-7 3.5V19h14v-2.5C15 14.2 10.3 13 8 13zm8 0c-.3 0-.6 0-1 .1 1.2.8 2 2 2 3.4V19h6v-2.5c0-2.3-4.7-3.5-7-3.5z"/></svg>' }, el('b', {}, 'Được chia sẻ với tôi'), el('small', {}, 'Thư mục người khác chia sẻ')));
+    if (nTag) tiles.push(el('a', { href: '#/tagged', class: 'tile', html: ICON_TAG }, el('b', {}, `Đã gắn nhãn (${nTag})`), el('small', {}, 'Yêu thích · Muốn in · Đã in')));
+    return tiles.length ? el('div', { class: 'tiles' }, tiles) : null;
   }
 
   function renderHome() {
@@ -506,7 +665,7 @@
     main.replaceChildren(el('div', { class: 'hero' },
       el('h1', {}, 'Nhìn trước bên trong thư mục Drive'),
       el('p', {}, 'Dán link thư mục được chia sẻ. Mỗi thư mục con hiện luôn ảnh bên trong — biết ngay folder figure nào là gì mà không cần mở từng cái.'),
-      signedIn() ? myDriveTiles() : null,
+      homeTiles(),
       form,
       signedIn() ? null : loginNotice(auth.token ? [el('b', {}, 'Phiên đăng nhập đã hết hạn. '), 'Đăng nhập lại để tiếp tục xem Drive của bạn.'] : null),
       getKey() || signedIn() ? null : keyNotice(),
@@ -515,8 +674,8 @@
           el('span', {}, r.name || r.id), el('small', {}, new Date(r.at).toLocaleDateString('vi-VN'))))) : null,
       el('div', { class: 'features' },
         el('div', {}, el('b', {}, 'Ảnh trong từng thư mục'), 'Tự dò ảnh sâu tới 3 tầng con (ưu tiên folder Preview/Render).'),
-        el('div', {}, el('b', {}, 'Bấm ảnh để xem nhanh'), 'Xem to toàn bộ ảnh trong folder, dùng phím ← → để lướt.'),
-        el('div', {}, el('b', {}, 'Nhớ kết quả'), 'Ảnh xem trước được lưu 24 giờ, mở lại gần như tức thì.'))));
+        el('div', {}, el('b', {}, 'Xem STL dạng 3D'), 'Folder không có ảnh thì vẽ luôn mô hình STL làm ảnh đại diện. Bấm vào để xoay, zoom, ghép các phần.'),
+        el('div', {}, el('b', {}, 'Tìm và gắn nhãn'), 'Gõ tên vào ô trên cùng để tìm. Gắn ★ / Muốn in / Đã in cho từng folder.'))));
     setTimeout(() => form.querySelector('input').focus(), 0);
   }
 
@@ -531,7 +690,7 @@
     const view = { ctrl: new AbortController(), ids };
     state.view = view; state.path = ids; state.filter = '';
     const id = ids[ids.length - 1];
-    $('#filterInput').value = '';
+    $('#filterInput').value = ''; $('#tagFilter').value = '';
     $('#toolbar').hidden = false;
     $('#openInDrive').href = driveFolderUrl(id);
     renderCrumbs(ids, view);
@@ -572,6 +731,125 @@
       e.code === 'nokey' || /key|referer|configured|disabled/i.test(e.message + e.reason) ? keyNotice() : null].filter(Boolean));
   }
 
+  // Khung chung cho các trang không phải thư mục (tìm kiếm, đã gắn nhãn).
+  function startFlatView(title, driveHref) {
+    abortView();
+    const view = { ctrl: new AbortController(), ids: [] };
+    state.view = view; state.path = []; state.filter = '';
+    $('#filterInput').value = ''; $('#tagFilter').value = '';
+    $('#toolbar').hidden = false;
+    $('#openInDrive').href = driveHref;
+    $('#crumbs').replaceChildren(el('a', { href: '#/' }, 'Trang chủ'), el('span', { class: 'sep' }, '›'), el('span', { class: 'cur', title }, title));
+    document.title = `${title} · Drive Peek`;
+    window.scrollTo(0, 0);
+    return view;
+  }
+  const skeletons = () => el('div', { class: 'grid', style: 'margin-top:8px' },
+    Array.from({ length: 12 }, () => el('div', { class: 'skeleton' }, el('div', { class: 'shimmer' }))));
+
+  async function renderSearch(q) {
+    const view = startFlatView(`Tìm “${q}”`, 'https://drive.google.com/drive/search?q=' + encodeURIComponent(q));
+    $('#linkInput').value = q;
+    const scopeRoot = (store.get('dp_recent', [])[0]) || null;
+    if (!auth.token && !(getKey() && scopeRoot)) {
+      main.replaceChildren(el('div', { class: 'state' }, 'Đăng nhập Google để tìm trong toàn bộ Drive, hoặc mở một thư mục chia sẻ trước rồi tìm trong đó.'), loginNotice());
+      return;
+    }
+    const note = el('div', { class: 'section-title' }, auth.token ? 'Đang tìm trong toàn bộ Drive…' : `Đang tìm trong “${scopeRoot.name}” và các thư mục con…`);
+    main.replaceChildren(note, skeletons());
+    try {
+      const items = auth.token ? await searchDrive(q, view.ctrl.signal) : await crawlSearch(scopeRoot.id, q, view.ctrl.signal);
+      if (state.view !== view) return;
+      state.items = items.list;
+      renderGrid();
+      main.prepend(el('div', { class: 'section-title' },
+        `${items.list.length}${items.more ? '+' : ''} kết quả ` + (auth.token ? 'trong toàn bộ Drive' : `trong “${scopeRoot.name}”`)));
+    } catch (e) {
+      if (state.view !== view || isAbort(e)) return;
+      showFolderError(e);
+    }
+  }
+  async function searchDrive(q, signal) {
+    const esc = q.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const out = []; let pageToken = '', pages = 0;
+    do {
+      const params = { q: `name contains '${esc}' and trashed = false`, fields: LIST_FIELDS, pageSize: 200, includeItemsFromAllDrives: true };
+      if (pageToken) params.pageToken = pageToken;
+      const r = await api('', params, { signal });
+      out.push(...(r.files || []).map(norm));
+      pageToken = r.nextPageToken || '';
+    } while (pageToken && ++pages < 3);
+    return { list: out, more: !!pageToken };
+  }
+  // Không đăng nhập (chỉ có API key): tự duyệt cây thư mục chia sẻ gần nhất để tìm.
+  async function crawlSearch(rootId, q, signal) {
+    const needle = fold(q); const out = []; const seen = new Set();
+    let level = [rootId], calls = 0;
+    for (let depth = 0; level.length && depth < 8 && calls < 500 && out.length < 500; depth++) {
+      const take = level.slice(0, 500 - calls); calls += take.length;
+      const res = await Promise.all(take.map(id => listChildren(id, { signal, batch: depth > 0 }).catch(e => (isAbort(e) || depth === 0 ? Promise.reject(e) : []))));
+      level = [];
+      res.flat().forEach(f => {
+        if (seen.has(f.id)) return; seen.add(f.id);
+        if (fold(f.name).includes(needle)) out.push(f);
+        if (f.mimeType === FOLDER) level.push(f.id);
+      });
+    }
+    return { list: out, more: level.length > 0 };
+  }
+
+  function renderTagged() {
+    startFlatView('Đã gắn nhãn', 'https://drive.google.com/drive/my-drive');
+    state.items = Object.entries(tagsAll()).map(([id, v]) => ({ id, name: v.n || id, mimeType: FOLDER, modifiedTime: new Date(v.at || 0).toISOString() }));
+    renderGrid();
+  }
+
+  // ---------- nhãn (lưu trong trình duyệt) ----------
+  const tagsAll = () => store.get('dp_tags', {});
+  const tagsOf = id => (tagsAll()[id] || {}).t || [];
+  function toggleTag(id, name, tag) {
+    const all = tagsAll();
+    const cur = new Set((all[id] || {}).t || []);
+    if (cur.has(tag)) cur.delete(tag); else cur.add(tag);
+    if (cur.size) all[id] = { n: name, t: Object.keys(TAGS).filter(t => cur.has(t)), at: Date.now() };
+    else delete all[id];
+    store.set('dp_tags', all);
+  }
+  function paintTags(card) {
+    const t = tagsOf(card.dataset.id);
+    const row = card.querySelector('.tagrow');
+    row.replaceChildren(...t.map(x => el('span', { class: 'tag t-' + x }, TAG_SHORT[x])));
+    const btn = card.querySelector('.tag-btn');
+    btn.classList.toggle('on', t.length > 0);
+  }
+  let tagMenu = null;
+  function closeTagMenu() { if (tagMenu) { tagMenu.remove(); tagMenu = null; } }
+  function openTagMenu(btn, card) {
+    const same = tagMenu && tagMenu._card === card;
+    closeTagMenu();
+    if (same) return;
+    const id = card.dataset.id, name = card.dataset.name;
+    const m = el('div', { class: 'tagmenu', role: 'menu' }, Object.entries(TAGS).map(([k, label]) => {
+      const on = tagsOf(id).includes(k);
+      return el('button', { type: 'button', class: on ? 'on' : '', role: 'menuitemcheckbox', 'aria-checked': String(on), onclick: e => {
+        e.stopPropagation();
+        toggleTag(id, name, k);
+        const now = tagsOf(id).includes(k);
+        e.currentTarget.classList.toggle('on', now); e.currentTarget.setAttribute('aria-checked', String(now));
+        document.querySelectorAll(`.card.folder[data-id="${CSS.escape(id)}"]`).forEach(paintTags);
+        if ($('#tagFilter').value) renderGrid();
+      } }, el('span', { class: 'chk' }), label);
+    }));
+    m._card = card;
+    document.body.append(m);
+    const r = btn.getBoundingClientRect();
+    m.style.top = Math.min(r.bottom + 4, innerHeight - m.offsetHeight - 8) + 'px';
+    m.style.left = Math.max(8, Math.min(r.right - m.offsetWidth, innerWidth - m.offsetWidth - 8)) + 'px';
+    tagMenu = m;
+  }
+  document.addEventListener('click', e => { if (tagMenu && !tagMenu.contains(e.target) && !e.target.closest('.tag-btn')) closeTagMenu(); });
+  window.addEventListener('scroll', closeTagMenu, { passive: true });
+
   async function renderCrumbs(ids, view) {
     const nav = $('#crumbs');
     const parts = ids.map((cid, i) => {
@@ -601,40 +879,60 @@
 
   let io = null;
   function renderGrid() {
-    const q = state.filter.trim().toLowerCase();
-    const items = q ? state.items.filter(f => f.name.toLowerCase().includes(q)) : state.items;
+    const q = fold(state.filter.trim());
+    const tf = $('#tagFilter').value;
+    let items = q ? state.items.filter(f => fold(f.name).includes(q)) : state.items;
+    if (tf) {
+      const all = tagsAll();
+      items = items.filter(f => f.mimeType === FOLDER && (tf === 'none' ? !all[f.id] : ((all[f.id] || {}).t || []).includes(tf)));
+    }
     const folders = sorted(items.filter(f => f.mimeType === FOLDER));
     const visuals = sorted(items.filter(f => f.mimeType !== FOLDER && isVisual(f)));
-    const others = sorted(items.filter(f => f.mimeType !== FOLDER && !isVisual(f)));
+    const models = sorted(items.filter(f => isStl(f) && !isVisual(f)));
+    const others = sorted(items.filter(f => f.mimeType !== FOLDER && !isVisual(f) && !isStl(f)));
     const out = [];
     if (folders.length) out.push(el('div', { class: 'section-title' }, `Thư mục (${folders.length})`), el('div', { class: 'grid' }, folders.map(folderCard)));
     if (visuals.length) out.push(el('div', { class: 'section-title' }, `Ảnh (${visuals.length})`), el('div', { class: 'grid' }, visuals.map((f, i) => imageCard(f, i, visuals))));
+    if (models.length) {
+      const list = models.map(f => slimStl(f, ''));
+      out.push(el('div', { class: 'section-title' }, `Mô hình 3D – STL (${models.length})`,
+        models.length > 1 ? el('button', { class: 'link-btn', onclick: () => openStl(list, 0, { title: 'STL trong thư mục', assemble: true }) }, 'Ghép tất cả xem 3D') : null),
+      el('div', { class: 'grid' }, models.map((f, i) => stlCard(f, i, list))));
+    }
     if (others.length) out.push(el('div', { class: 'section-title' }, `Tệp (${others.length})`), el('div', { class: 'grid' }, others.map(fileCard)));
-    if (!out.length) out.push(el('div', { class: 'state' }, q ? 'Không có mục nào khớp bộ lọc.' : 'Thư mục trống.'));
+    if (!out.length) out.push(el('div', { class: 'state' }, q || tf ? 'Không có mục nào khớp bộ lọc.' : (state.path.length ? 'Thư mục trống.' : 'Không có kết quả.')));
     main.replaceChildren(...out);
 
     if (io) io.disconnect();
     io = new IntersectionObserver(entries => {
-      for (const en of entries) if (en.isIntersecting) { io.unobserve(en.target); loadPreview(en.target); }
+      for (const en of entries) if (en.isIntersecting) {
+        io.unobserve(en.target);
+        if (en.target.classList.contains('folder')) loadPreview(en.target); else loadStlCardThumb(en.target);
+      }
     }, { rootMargin: '1500px 0px' });
     main.querySelectorAll('.card.folder').forEach(c => {
       if (pvMem.has(c.dataset.id)) fillCard(c, pvMem.get(c.dataset.id)); else io.observe(c);
     });
+    main.querySelectorAll('.card.stl').forEach(c => io.observe(c));
   }
 
   function folderCard(f) {
     const card = el('div', { class: 'card folder', 'data-id': f.id, 'data-name': f.name, tabindex: '0', role: 'link' },
       el('div', { class: 'meta', html: ICON_FOLDER },
         el('span', { class: 'name', title: f.name }, f.name),
+        el('button', { type: 'button', class: 'tag-btn', title: 'Gắn nhãn: Yêu thích / Muốn in / Đã in', 'aria-label': 'Gắn nhãn', html: ICON_TAG,
+          onclick: e => { e.stopPropagation(); openTagMenu(e.currentTarget, card); } }),
         el('a', { class: 'ext-link', href: driveFolderUrl(f.id), target: '_blank', rel: 'noopener', title: 'Mở trên Google Drive', html: ICON_EXT, onclick: e => e.stopPropagation() })),
-      el('div', { class: 'thumb' }, el('div', { class: 'shimmer' })),
+      el('div', { class: 'thumb' }, el('div', { class: 'shimmer' }), el('div', { class: 'tagrow' })),
       el('div', { class: 'sub' }, 'Đang dò ảnh…'));
+    paintTags(card);
     const open = () => go([...state.path, f.id]);
+    const quick = () => card.classList.contains('has-stl') && !card.classList.contains('has-img') ? openStlFolder(f.id, f.name) : openQuickLook(f.id, f.name);
     card.addEventListener('click', e => {
-      if (e.target.closest('.thumb') && card.classList.contains('has-img')) openQuickLook(f.id, f.name);
+      if (e.target.closest('.thumb') && (card.classList.contains('has-img') || card.classList.contains('has-stl'))) quick();
       else open();
     });
-    card.addEventListener('keydown', e => { if (e.key === 'Enter') open(); if (e.key === ' ') { e.preventDefault(); openQuickLook(f.id, f.name); } });
+    card.addEventListener('keydown', e => { if (e.target !== card) return; if (e.key === 'Enter') open(); if (e.key === ' ') { e.preventDefault(); quick(); } });
     return card;
   }
 
@@ -646,7 +944,8 @@
     } catch (e) {
       if (isAbort(e) || !card.isConnected) return;
       const thumb = card.querySelector('.thumb');
-      thumb.replaceChildren(el('div', { class: 'noimg err', html: ICON_FOLDER }, errText(e)));
+      thumb.replaceChildren(el('div', { class: 'noimg err', html: ICON_FOLDER }, errText(e)), el('div', { class: 'tagrow' }));
+      paintTags(card);
       card.querySelector('.sub').textContent = 'Không đọc được';
     }
   }
@@ -654,9 +953,22 @@
   function fillCard(card, r) {
     const thumb = card.querySelector('.thumb');
     const sub = card.querySelector('.sub');
+    const st = r.stats || {};
+    const plus = r.more ? '+' : '';
+    // Dòng tóm tắt: số ảnh · số STL · dung lượng · có file slicer nào.
+    const segs = [];
+    if (r.count) segs.push(`${r.count}${plus} ảnh`);
+    if (st.stl) segs.push(`${st.stl}${plus} STL`);
+    if (st.bytes) segs.push(fmtSize(st.bytes) + plus);
+    if (st.lys) segs.push('Lychee');
+    if (st.ctb) segs.push('Chitubox');
+    if (st.arc && !st.stl) segs.push(`${st.arc} file nén`);
     const parts = [];
     if (r.folders) parts.push(`${r.folders} thư mục`);
     if (r.files) parts.push(`${r.files} tệp`);
+    sub.textContent = segs.join(' · ') || parts.join(', ') || 'Trống';
+    sub.title = [parts.join(', '), r.more ? 'Số liệu tính trên phần đã dò (thư mục lớn).' : ''].filter(Boolean).join(' — ');
+    const tagrow = el('div', { class: 'tagrow' });
     if (r.images.length) {
       card.classList.add('has-img');
       const n = Math.min(r.images.length, 4);
@@ -665,17 +977,50 @@
         makeImg(img, n === 1 || (n === 3 && i === 0) ? 600 : 360),
         img.v ? el('span', { class: 'badge-vid' }, '▶') : null,
         i === n - 1 && extra > 0 ? el('div', { class: 'more' }, `+${extra}${r.more ? '+' : ''}`) : null)));
-      thumb.replaceChildren(mosaic, el('span', { class: 'quick' }, '🔍 Xem nhanh'));
-      sub.textContent = `${r.count}${r.more ? '+' : ''} ảnh · ${parts.join(', ') || 'trống'}`;
-      sub.title = 'Bấm vào ảnh để xem nhanh, bấm tên để mở thư mục';
+      thumb.replaceChildren(mosaic, el('span', { class: 'quick' }, '🔍 Xem nhanh'), tagrow);
+    } else if (st.stl) {
+      // Không có ảnh nhưng có STL: vẽ mô hình làm ảnh đại diện.
+      card.classList.add('has-stl');
+      const box = el('div', { class: 'stlbox' }, el('div', { class: 'shimmer' }));
+      thumb.replaceChildren(box, el('span', { class: 'badge-3d' }, '3D'), el('span', { class: 'quick' }, '🧊 Xem 3D'), tagrow);
+      const fallback = msg => box.replaceChildren(el('div', { class: 'noimg', html: ICON_CUBE }, el('span', {}, msg),
+        el('div', { class: 'chips' }, el('span', { class: 'chip' }, `STL ×${st.stl}${plus}`))));
+      if (!r.stl) fallback('STL lớn — bấm để xem 3D');
+      else stlThumb(r.stl, () => card.isConnected).then(url => {
+        box.replaceChildren(el('img', { src: url, alt: r.stl.name, class: 'stlimg' }));
+        box.title = 'Ảnh vẽ từ ' + r.stl.name;
+      }).catch(e => { if (!isAbort(e)) fallback(e.code === 'toobig' ? 'STL lớn — bấm để xem 3D' : 'Không vẽ được — bấm để thử xem 3D'); else if (card.isConnected) fallback('Bấm để xem 3D'); });
     } else {
       const chips = Object.entries(r.exts).sort((a, b) => b[1] - a[1]).slice(0, 5)
         .map(([x, c]) => el('span', { class: 'chip' }, `${x} ×${c}`));
       thumb.replaceChildren(el('div', { class: 'noimg', html: ICON_FOLDER },
         el('span', {}, r.files || r.folders ? 'Không thấy ảnh' : 'Thư mục trống'),
-        chips.length ? el('div', { class: 'chips' }, chips) : null));
-      sub.textContent = parts.join(', ') || 'Trống';
+        chips.length ? el('div', { class: 'chips' }, chips) : null), tagrow);
     }
+    paintTags(card);
+  }
+
+  // Ô file STL: ảnh thu nhỏ vẽ từ mô hình, bấm để xem 3D.
+  function stlCard(f, i, list) {
+    const s = list[i];
+    const card = el('div', { class: 'card stl', tabindex: '0', 'data-i': i, onclick: () => openStl(list, i, { title: 'STL trong thư mục' }),
+      onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openStl(list, i, { title: 'STL trong thư mục' }); } } },
+      el('div', { class: 'thumb' }, el('div', { class: 'stlbox' }, el('div', { class: 'shimmer' })), el('span', { class: 'badge-3d' }, '3D'), el('span', { class: 'quick' }, '🧊 Xem 3D')),
+      el('div', { class: 'meta', html: ICON_CUBE },
+        el('span', { class: 'name', title: f.name }, f.name),
+        el('a', { class: 'ext-link', href: driveFileUrl(f.id), target: '_blank', rel: 'noopener', title: 'Mở trên Google Drive', html: ICON_EXT, onclick: e => e.stopPropagation() })),
+      el('div', { class: 'sub' }, ['STL', fmtSize(f.size)].filter(Boolean).join(' · ')));
+    card._stl = s;
+    return card;
+  }
+  function loadStlCardThumb(card) {
+    const s = card._stl, box = card.querySelector('.stlbox');
+    const fallback = msg => box.replaceChildren(el('div', { class: 'noimg', html: ICON_CUBE }, el('span', {}, msg)));
+    stlThumb(s, () => card.isConnected).then(url => box.replaceChildren(el('img', { src: url, alt: s.name, class: 'stlimg' })))
+      .catch(e => {
+        if (isAbort(e)) { if (card.isConnected) io && io.observe(card); return; }
+        fallback(e.code === 'toobig' ? `File lớn (${fmtSize(s.size)}) — bấm để xem 3D` : 'Bấm để xem 3D');
+      });
   }
 
   function imageCard(f, i, list) {
@@ -707,7 +1052,7 @@
   function openLightbox(list, index, { title, folder = null, status = '' } = {}) {
     lb.list = list; lb.index = index; lb.token++; lb.folder = folder; lb.title = title;
     lbEl.hidden = false; document.body.style.overflow = 'hidden';
-    $('#lbGo').hidden = !folder;
+    $('#lbGo').hidden = !folder; $('#lbStl').hidden = true;
     setStatus(status);
     buildStrip(); show(index);
     return lb.token;
@@ -770,10 +1115,164 @@
       show(keep < 0 ? 0 : keep);
       if (!r.images.length) $('#lbEmpty').textContent = 'Thư mục này không có ảnh nào.';
       setStatus(r.truncated ? `Hiện ${r.images.length} ảnh đầu tiên (thư mục rất lớn — vào thư mục để xem thêm).` : '');
+      // Thư mục có STL: thêm nút mở xem 3D.
+      const stls = sortStls(r.stls);
+      $('#lbStl').hidden = !stls.length;
+      $('#lbStl').textContent = `🧊 3D (${stls.length})`;
+      $('#lbStl').onclick = () => { closeLightbox(); openStl(stls, Math.max(0, stls.indexOf(pickStl(stls))), { title: name, folder: { id, name } }); };
     } catch (e) {
       if (lb.token === token) setStatus('Lỗi: ' + errText(e));
     }
   }
+
+  // ---------- xem STL 3D ----------
+  const v3 = { list: [], index: 0, token: 0, session: 0, viewer: null, ctrl: null, title: '', folder: null, spin: true };
+  const v3El = $('#viewer3d');
+  const sortStls = list => [...list].sort((a, b) => collator.compare(a.p || '', b.p || '') || collator.compare(a.name, b.name));
+  const v3Msg = (text, err = false) => { const m = $('#v3Msg'); m.hidden = !text; m.textContent = text || ''; m.classList.toggle('err', err); };
+  const v3Status = t => { $('#v3Status').textContent = t || ''; };
+
+  async function ensureViewer() {
+    if (v3.viewer) return v3.viewer;
+    v3.viewer = await STL.viewer($('#v3Canvas'));
+    return v3.viewer;
+  }
+  function openStl(list, index, { title = '', folder = null, status = '', assemble = false } = {}) {
+    closeLightbox();
+    v3.list = list; v3.title = title; v3.folder = folder; v3.token++; v3.session++;
+    $('#v3Name').textContent = title; $('#v3Path').textContent = ''; $('#v3Count').textContent = ''; v3Msg(''); v3Status('');
+    v3El.hidden = false; document.body.style.overflow = 'hidden';
+    if (v3.viewer) v3.viewer.setActive(true);
+    buildV3Strip();
+    if (assemble) assembleAll(); else showStl(index);
+    if (status) v3Status(status);
+    return v3.session;
+  }
+  function closeStl() {
+    if (v3El.hidden) return;
+    v3El.hidden = true; document.body.style.overflow = ''; v3.token++; v3.session++;
+    if (v3.ctrl) v3.ctrl.abort();
+    if (v3.viewer) { v3.viewer.clear(); v3.viewer.setActive(false); }
+  }
+  function buildV3Strip() {
+    $('#v3Strip').replaceChildren(...v3.list.map((f, i) => {
+      const b = el('button', { type: 'button', title: [f.p, f.name].filter(Boolean).join(' / '), onclick: () => showStl(i) },
+        el('span', { class: 'nm' }, f.name.replace(/\.stl$/i, '')), el('small', {}, fmtSize(f.size)));
+      // Có sẵn ảnh thu nhỏ thì hiện kèm (không tải thêm gì).
+      idbGet(thumbKey(f)).then(url => { if (url) b.prepend(el('img', { src: url, alt: '' })); });
+      return b;
+    }));
+    const n = v3.list.length;
+    $('#v3All').hidden = n < 2;
+    $('#v3Prev').hidden = $('#v3Next').hidden = n < 2;
+    $('#v3Open').href = v3.folder ? driveFolderUrl(v3.folder.id) : (v3.list[0] ? driveFileUrl(v3.list[0].id) : '#');
+  }
+  function markStrip(i) {
+    [...$('#v3Strip').children].forEach((c, k) => c.classList.toggle('active', k === i || i === 'all'));
+    const act = $('#v3Strip').children[i];
+    if (act) act.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
+  }
+  const mb = b => (b / 2 ** 20).toFixed(b < 10 * 2 ** 20 ? 1 : 0);
+  async function prepare() {
+    if (v3.ctrl) v3.ctrl.abort();
+    v3.ctrl = new AbortController();
+    try { return await ensureViewer(); }
+    catch (e) { v3Msg('Không mở được khung 3D: trình duyệt không hỗ trợ WebGL hoặc không tải được thư viện 3D (' + (e.message || e) + ').', true); return null; }
+  }
+  async function showStl(i) {
+    const n = v3.list.length; if (!n) return;
+    v3.index = (i + n) % n;
+    const f = v3.list[v3.index], tok = ++v3.token;
+    $('#v3Name').textContent = f.name;
+    $('#v3Path').textContent = [v3.title, f.p].filter(Boolean).join(' / ');
+    $('#v3Count').textContent = n > 1 ? `${v3.index + 1} / ${n}` : '';
+    $('#v3Open').href = driveFileUrl(f.id);
+    markStrip(v3.index); v3Status('');
+    v3Msg(`Đang tải ${f.name}…`);
+    const viewer = await prepare(); if (!viewer || tok !== v3.token) return;
+    const signal = v3.ctrl.signal;
+    try {
+      const buf = await download(f, { signal, onProgress: (got, total) => { if (tok === v3.token) v3Msg(`Đang tải ${f.name} — ${mb(got)}${total ? ' / ' + mb(total) : ''} MB`); } });
+      if (tok !== v3.token) return;
+      v3Msg('Đang dựng mô hình…');
+      await sleep(16);
+      viewer.clear();
+      const tris = viewer.add(buf, 0);
+      viewer.frame(); viewer.spin(v3.spin);
+      v3Msg('');
+      v3Status(`${tris.toLocaleString('vi-VN')} tam giác · ${fmtSize(f.size || buf.byteLength)} · kéo để xoay, cuộn để zoom, chuột phải để dời`);
+      // Tiện thể lưu ảnh thu nhỏ cho lần sau (nếu chưa có).
+      if (!(await idbGet(thumbKey(f)))) STL.thumb(buf).then(url => { idbPut(thumbKey(f), url); thumbMem.set(thumbKey(f), Promise.resolve(url)); }).catch(() => {});
+    } catch (e) {
+      if (isAbort(e) || tok !== v3.token) return;
+      v3Msg('Không tải được file: ' + errText(e), true);
+    }
+  }
+  // Tải lần lượt mọi phần và đặt chung một cảnh: file tách từ cùng một mô hình
+  // thường giữ nguyên vị trí, nên sẽ thấy cả figure đã ghép.
+  async function assembleAll() {
+    const list = v3.list, n = list.length; if (!n) return;
+    const total = list.reduce((s, f) => s + (f.size || 0), 0);
+    if (total > 600 * 2 ** 20 && !confirm(`Ghép ${n} phần sẽ tải khoảng ${fmtSize(total)}. Tiếp tục?`)) return;
+    const tok = ++v3.token;
+    $('#v3Name').textContent = `Ghép ${n} phần`;
+    $('#v3Path').textContent = v3.title || '';
+    $('#v3Count').textContent = '';
+    markStrip('all'); v3Status('');
+    const viewer = await prepare(); if (!viewer || tok !== v3.token) return;
+    const signal = v3.ctrl.signal;
+    viewer.clear(); viewer.spin(v3.spin);
+    let done = 0, base = 0, tris = 0, failed = 0;
+    for (let k = 0; k < n; k++) {
+      const f = list[k];
+      try {
+        const buf = await download(f, { signal, onProgress: got => { if (tok === v3.token) v3Msg(`Đang ghép ${k + 1}/${n}: ${f.name} — tổng ${mb(base + got)} / ${mb(total)} MB`); } });
+        if (tok !== v3.token) return;
+        tris = viewer.add(buf, k);
+        if (k === 0 || k === n - 1 || k % 4 === 0) viewer.frame();
+        done++;
+      } catch (e) {
+        if (isAbort(e) || tok !== v3.token) return;
+        failed++;
+      }
+      base += f.size || 0;
+    }
+    viewer.frame();
+    v3Msg('');
+    v3Status(`Đã ghép ${done}/${n} phần · ${tris.toLocaleString('vi-VN')} tam giác${failed ? ` · ${failed} phần lỗi` : ''}`);
+  }
+  async function openStlFolder(id, name) {
+    const pv = pvMem.get(id) || {};
+    const start = pv.stl ? [pv.stl] : [];
+    const token = openStl(start, 0, { title: name, folder: { id, name }, status: 'Đang tìm tất cả file STL trong thư mục…' });
+    if (!start.length) v3Msg('Đang tìm file STL…');
+    try {
+      const r = await findImages(id, FULL, {});
+      if (v3.session !== token) return;
+      const list = sortStls(r.stls);
+      if (!list.length) { v3Msg('Thư mục này không có file STL.', true); return; }
+      const curId = v3.list[v3.index] && v3.list[v3.index].id;
+      v3.list = list; buildV3Strip();
+      const keep = list.findIndex(x => x.id === curId);
+      if (keep >= 0) { v3.index = keep; markStrip(keep); $('#v3Count').textContent = `${keep + 1} / ${list.length}`; v3Status(''); }
+      else showStl(Math.max(0, list.indexOf(pickStl(list))));
+    } catch (e) {
+      if (v3.session === token) v3Status('Lỗi: ' + errText(e));
+    }
+  }
+  $('#v3Close').onclick = closeStl;
+  $('#v3Prev').onclick = () => showStl(v3.index - 1);
+  $('#v3Next').onclick = () => showStl(v3.index + 1);
+  $('#v3All').onclick = () => assembleAll();
+  $('#v3Reset').onclick = () => v3.viewer && v3.viewer.reset();
+  $('#v3Spin').onclick = () => { v3.spin = !v3.spin; if (v3.viewer) v3.viewer.spin(v3.spin); $('#v3Spin').classList.toggle('on', v3.spin); };
+  $('#v3Spin').classList.toggle('on', v3.spin);
+  document.addEventListener('keydown', e => {
+    if (v3El.hidden) return;
+    if (e.key === 'Escape') closeStl();
+    else if (e.key === 'ArrowLeft') showStl(v3.index - 1);
+    else if (e.key === 'ArrowRight') showStl(v3.index + 1);
+  });
 
   $('#lbClose').onclick = closeLightbox;
   $('#lbPrev').onclick = () => show(lb.index - 1);
@@ -861,5 +1360,7 @@
   $('#sizeRange').addEventListener('input', e => { applySize(e.target.value); store.set('dp_size', +e.target.value); });
 
   window.addEventListener('hashchange', route);
+  $('#tagFilter').addEventListener('change', () => { if (state.view && state.items.length) renderGrid(); });
+  scheduleRenew();
   vault.load().catch(() => {}).finally(() => { updateKeyBtn(); route(); });
 })();

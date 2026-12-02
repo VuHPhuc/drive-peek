@@ -21,3 +21,12 @@ Xem thư mục Google Drive được chia sẻ giống Drive, nhưng **mỗi th�
 Muốn khỏi nhập key trên mỗi máy: dán key vào `config.js` (key đã giới hạn theo website nên để công khai được).
 
 Trang tĩnh, không có server: mọi request đi thẳng từ trình duyệt tới Google Drive API.
+
+## Tính năng mới
+
+- **Xem STL dạng 3D**: bấm vào file `.stl` để xoay (kéo chuột), zoom (cuộn), dời (chuột phải). Nút **Ghép tất cả** tải mọi phần và đặt chung một cảnh để xem cả figure.
+- **Ảnh đại diện từ STL**: folder không có ảnh nhưng có STL sẽ tự vẽ mô hình làm ảnh xem trước. Chỉ áp dụng cho file ≤ 40 MB; ảnh được lưu lại trong trình duyệt.
+- **Tìm theo tên**: gõ chữ vào ô trên cùng. Khi đã đăng nhập thì tìm trong toàn Drive; khi chỉ có API key thì tìm trong thư mục chia sẻ mở gần nhất.
+- **Nhãn**: ★ Yêu thích, Muốn in, Đã in cho từng folder. Lọc theo nhãn trên thanh công cụ; trang chủ có mục "Đã gắn nhãn".
+- **Thống kê trên ô folder**: số ảnh, số STL, dung lượng, có file Lychee/Chitubox.
+- **Tự gia hạn đăng nhập**: khi phiên Google sắp hết hạn, lần bấm kế tiếp trên trang sẽ tự lấy phiên mới.
