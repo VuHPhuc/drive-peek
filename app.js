@@ -1298,38 +1298,58 @@
   }
   function stripBtn(f, i, label) {
     const b = el('button', { type: 'button', 'data-k': i, title: [f.p, f.name].filter(Boolean).join(' / '), onclick: () => (v3.asm ? toggleAsm(i) : showStl(i)) },
-      el('span', { class: 'solo', title: 'Xem riêng phần này', onclick: e => { e.stopPropagation(); showStl(i); } }, '🔍'),
       el('span', { class: 'eye' }),
-      el('span', { class: 'nm' }, label || f.name.replace(/\.stl$/i, '')), el('small', {}, fmtSize(f.size)));
+      el('span', { class: 'txt' }, el('span', { class: 'nm' }, label || f.name.replace(/\.stl$/i, '')), el('small', {}, fmtSize(f.size))),
+      el('span', { class: 'solo', title: 'Xem riêng phần này', onclick: e => { e.stopPropagation(); showStl(i); } }, '🔍'));
     // Có sẵn ảnh thu nhỏ thì hiện kèm (không tải thêm gì).
     idbGet(thumbKey(f)).then(url => { if (url) b.prepend(el('img', { src: url, alt: '' })); });
     return b;
   }
   const stripBtnOf = k => $('#v3Strip').querySelector(`button[data-k="${k}"]`);
-  // grouped = true khi đang ghép: các bản thay thế gom thành nhóm có nhãn, rồi tới các phần còn lại.
+  const sec = (label, kids, cls = '', title = '') => el('section', { class: 'grp ' + cls }, el('div', { class: 'glabel', title }, label), kids);
+  // Cột bên phải. Khi ghép (v3.asm): bộ thay thế (thư mục) → nhóm phiên bản → phần còn lại.
   function buildV3Strip(grouped = false) {
-    const strip = $('#v3Strip');
-    strip.classList.toggle('asm', grouped);
-    if (!grouped) strip.replaceChildren(...v3.list.map((f, i) => stripBtn(f, i)));
-    else {
-      const g = variantGroups(v3.list);
-      const inGroup = new Set([...g.values()].flat());
-      const boxes = [...g].map(([key, ks]) => el('div', { class: 'grp' },
-        el('span', { class: 'glabel', title: 'Các bản thay thế — chỉ hiện một' }, key),
-        ks.map(k => stripBtn(v3.list[k], k, verLabel(v3.list[k].name, key)))));
-      const rest = v3.list.map((f, k) => inGroup.has(k) ? null : stripBtn(f, k)).filter(Boolean);
-      strip.replaceChildren(...boxes, rest.length && boxes.length ? el('div', { class: 'grp rest' }, el('span', { class: 'glabel' }, 'Phần khác'), rest) : null, ...(boxes.length ? [] : rest));
+    const strip = $('#v3Strip'), list = v3.list, a = grouped ? v3.asm : null;
+    strip.classList.toggle('asm', !!a);
+    const out = [];
+    if (!a) {
+      // Xem từng phần: chia theo thư mục con nếu có nhiều thư mục.
+      const paths = [...new Set(list.map(f => f.p || ''))];
+      if (paths.length < 2) out.push(...list.map((f, k) => stripBtn(f, k)));
+      else for (const pth of paths) out.push(sec(pth || 'Thư mục gốc', list.map((f, k) => (f.p || '') === pth ? stripBtn(f, k) : null).filter(Boolean)));
+    } else {
+      for (const [key, st] of a.sets) {
+        const chips = el('div', { class: 'chips' }, [...st.options].map(([opt, ks]) =>
+          el('button', { type: 'button', class: 'chip' + (opt === st.pick ? ' on' : ''), onclick: () => chooseSet(key, opt) }, opt, el('small', {}, ` ${ks.length}`))));
+        out.push(sec(st.label, [chips, ...st.options.get(st.pick).map(k => stripBtn(list[k], k))], 'set', 'Các bộ thay thế — chỉ hiện một bộ'));
+      }
+      for (const [key, ks] of a.groups) out.push(sec(key, ks.map(k => stripBtn(list[k], k, verLabel(list[k].name, key))), 'ver', 'Các phiên bản — chỉ hiện một'));
+      const rest = list.map((f, k) => (a.setOf.has(k) || a.groupOf.has(k)) ? null : stripBtn(f, k)).filter(Boolean);
+      if (rest.length) out.push(sec(out.length ? 'Phần khác' : 'Các phần', rest, 'rest'));
     }
-    const n = v3.list.length;
+    strip.replaceChildren(...out);
+    if (a) strip.querySelectorAll('button[data-k]').forEach(c => paintBtn(+c.dataset.k, c));
+    const n = list.length;
     $('#v3All').hidden = n < 2;
     $('#v3Prev').hidden = $('#v3Next').hidden = n < 2;
-    $('#v3Open').href = v3.folder ? driveFolderUrl(v3.folder.id) : (v3.list[0] ? driveFileUrl(v3.list[0].id) : '#');
+    $('#v3Open').href = v3.folder ? driveFolderUrl(v3.folder.id) : (list[0] ? driveFileUrl(list[0].id) : '#');
+  }
+  function paintBtn(k, c = stripBtnOf(k)) {
+    const a = v3.asm; if (!c || !a) return;
+    const loaded = a.viewer && a.viewer.has(k), on = !!a.on.get(k);
+    c.classList.add('active');
+    c.classList.toggle('pending', !loaded && !a.failed.has(k));
+    c.classList.toggle('failed', a.failed.has(k));
+    c.classList.toggle('off', loaded && !on);
+    c.classList.toggle('variant', loaded && !on && (a.rival.has(k) || a.groupOf.has(k)));
   }
   function markStrip(i) {
-    if ((i === 'all') !== $('#v3Strip').classList.contains('asm')) buildV3Strip(i === 'all');
-    $('#v3Strip').querySelectorAll('button[data-k]').forEach(c => { c.classList.toggle('active', +c.dataset.k === i || i === 'all'); c.classList.remove('off', 'variant', 'pending'); });
-    const act = i === 'all' ? null : stripBtnOf(i);
-    if (act) act.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
+    const asm = i === 'all';
+    if (asm || $('#v3Strip').classList.contains('asm') || !$('#v3Strip').children.length) buildV3Strip(asm);
+    if (asm) return;
+    $('#v3Strip').querySelectorAll('button[data-k]').forEach(c => c.classList.toggle('active', +c.dataset.k === i));
+    const act = stripBtnOf(i);
+    if (act) act.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
   }
   const mb = b => (b / 2 ** 20).toFixed(b < 10 * 2 ** 20 ? 1 : 0);
   async function prepare() {
@@ -1389,23 +1409,28 @@
     $('#v3Name').textContent = `Ghép ${n} phần`;
     $('#v3Path').textContent = v3.title || '';
     $('#v3Count').textContent = '';
-    markStrip('all'); v3Status('');
-    $('#v3Strip').querySelectorAll('button[data-k]').forEach(c => c.classList.add('pending'));
-    $('#v3Sync').hidden = !variantGroups(list).size;
-    const viewer = await prepare(); if (!viewer || tok !== v3.token) return;
-    const signal = v3.ctrl.signal;
-    viewer.clear(); viewer.spin(v3.spin); showPh(null);
-    const groups = variantGroups(list);
+    const { sets, setOf } = altSets(list);
+    const groups = variantGroups(list, setOf);
     const groupOf = new Map(); for (const [key, ks] of groups) ks.forEach(k => groupOf.set(k, key));
     // Mặc định mỗi nhóm hiện bản có số phiên bản nhỏ nhất (v01).
     const pick = new Map([...groups].map(([key, ks]) => [key, ks.slice().sort((a, b) => verOf(list[a].name) - verOf(list[b].name) || a - b)[0]]));
-    v3.asm = { on: new Map(), rival: new Map(), viewer, groups, groupOf, pick };
+    v3.asm = { on: new Map(), rival: new Map(), failed: new Set(), viewer: null, groups, groupOf, pick, sets, setOf };
+    markStrip('all'); v3Status('');
+    $('#v3Sync').hidden = !groups.size;
+    const viewer = await prepare(); if (!viewer || tok !== v3.token) return;
+    const signal = v3.ctrl.signal;
+    viewer.clear(); viewer.spin(v3.spin); showPh(null);
+    v3.asm.viewer = viewer;
+    // Tải trước các phần sẽ hiện; bản thay thế đang ẩn tải sau.
+    const wantsOn = k => { const sk = setOf.get(k); if (sk) return sets.get(sk).options.get(sets.get(sk).pick).includes(k); const g = groupOf.get(k); return g == null || pick.get(g) === k; };
+    const order = list.map((f, k) => k).sort((x, y) => wantsOn(y) - wantsOn(x) || x - y);
     // Tải 3 phần cùng lúc; phần nào xong trước thì đặt vào cảnh trước.
     let done = 0, tris = 0, failed = 0, framed = false;
     const got = new Array(n).fill(0);
     const report = () => { if (tok === v3.token) v3Msg(`Đang ghép ${done}/${n} phần — ${mb(got.reduce((a, b) => a + b, 0))} / ${mb(total)} MB`); };
     const lim = limiter(3);
-    await Promise.all(list.map((f, k) => lim(async () => {
+    await Promise.all(order.map(k => lim(async () => {
+      const f = list[k];
       if (tok !== v3.token) return;
       try {
         const buf = await getStl(f, { signal, onProgress: g => { got[k] = g; report(); } });
@@ -1417,7 +1442,7 @@
         report();
       } catch (e) {
         if (isAbort(e) || tok !== v3.token) return;
-        failed++;
+        failed++; v3.asm.failed.add(k); paintBtn(k);
       }
     })));
     if (tok !== v3.token) return;
@@ -1445,20 +1470,71 @@
     const full = name.replace(/\.stl$/i, '');
     return v == null ? (full.toLowerCase() === key ? 'gốc' : full) : 'v' + String(v).padStart(2, '0') + (/fix/i.test(full) ? ' fix' : '');
   }
-  // Nhóm = các file cùng tên gốc, trong đó có ít nhất một file mang số phiên bản (vN).
-  function variantGroups(list) {
+  // Nhóm = các file cùng tên gốc, trong đó có ít nhất một file mang số phiên bản (vN). File thuộc bộ thay thế không tính.
+  function variantGroups(list, setOf = new Map()) {
     const by = new Map();
-    list.forEach((f, k) => { const { key, ver } = partKey(f.name); if (!by.has(key)) by.set(key, { ks: [], ver: false }); const g = by.get(key); g.ks.push(k); if (ver != null) g.ver = true; });
+    list.forEach((f, k) => { if (setOf.has(k)) return; const { key, ver } = partKey(f.name); if (!by.has(key)) by.set(key, { ks: [], ver: false }); const g = by.get(key); g.ks.push(k); if (ver != null) g.ver = true; });
     const out = new Map();
     for (const [key, g] of by) if (g.ks.length > 1 && g.ver) out.set(key, g.ks);
     return out;
+  }
+  // Bộ thay thế theo thư mục: vd. "TORSO VARIANTS/" có "sfwish ver/", "nsfw partial/", "nsfw fully/" — mỗi thư mục con
+  // là một bộ thân đầy đủ, chỉ ghép một bộ. Nhận ra khi tên thư mục cha/con có từ kiểu variant/version/sfw…,
+  // hoặc các thư mục con cùng chứa một loại phần (cùng có "torso", "neck"…).
+  const ALT_WORD = /(variant|version|\bver\b|\bvers?\d|option|\balt\b|altern|choice|style|outfit|cloth|nude|naked|\bn?sfw|nsfw|sfwish|\bopen\b|clos|jacket|armou?r|bikini|swimsuit|\bpose)/i;
+  const STOP = new Set(['stl', 'fix', 'fixed', 'final', 'left', 'right', 'part', 'parts', 'alt', 'ver', 'version', 'sfw', 'nsfw', 'new', 'old', 'hollowed', 'out', 'support', 'supported', 'presupported', 'the', 'and', 'for', 'with']);
+  const tokens = name => new Set(name.toLowerCase().replace(/\.stl$/, '').replace(/v?\d+/g, ' ').split(/[^a-z]+/).filter(w => w.length >= 3 && !STOP.has(w)));
+  const sideOnly = (a, b) => a.toLowerCase().replace(/\b(l|r|left|right)\b|[_\-\s]+(l|r)$/g, '').trim() === b.toLowerCase().replace(/\b(l|r|left|right)\b|[_\-\s]+(l|r)$/g, '').trim();
+  function altSets(list) {
+    const segs = list.map(f => (f.p ? f.p.split(' / ') : []));
+    const sets = new Map(), setOf = new Map();
+    const maxD = Math.max(0, ...segs.map(x => x.length));
+    for (let d = 0; d < maxD; d++) {
+      const byQ = new Map();
+      list.forEach((f, k) => {
+        if (setOf.has(k) || segs[k].length <= d) return;
+        const q = segs[k].slice(0, d).join(' / ');
+        if (!byQ.has(q)) byQ.set(q, new Map());
+        const kids = byQ.get(q); const c = segs[k][d];
+        if (!kids.has(c)) kids.set(c, []); kids.get(c).push(k);
+      });
+      for (const [q, kids] of byQ) {
+        if (kids.size < 2) continue;
+        const names = [...kids.keys()], qName = q.split(' / ').pop() || '';
+        let alt = ALT_WORD.test(qName) || names.filter(n => ALT_WORD.test(n)).length >= 2;
+        if (!alt && !names.some((x, i) => names.some((y, j) => i < j && sideOnly(x, y)))) {
+          // Cùng loại phần ở ≥ 2 thư mục con (bỏ qua từ có trong quá nửa số file, như tên nhân vật).
+          const all = [...kids.values()].flat(), cnt = new Map();
+          all.forEach(k => tokens(list[k].name).forEach(w => cnt.set(w, (cnt.get(w) || 0) + 1)));
+          const per = [...kids.values()].map(ks => new Set(ks.flatMap(k => [...tokens(list[k].name)]).filter(w => cnt.get(w) <= all.length / 2)));
+          alt = per.some((A, i) => per.some((B, j) => i < j && [...A].some(w => B.has(w))));
+        }
+        if (!alt) continue;
+        // Mặc định: bộ nhiều phần nhất (thường là bộ đầy đủ), hoà thì bộ đứng trước.
+        const options = new Map([...kids].sort((x, y) => collator.compare(x[0], y[0])));
+        const pickOpt = [...options].sort((x, y) => y[1].length - x[1].length)[0][0];
+        const key = q || '·';
+        sets.set(key, { label: qName || 'Bộ thay thế', options, pick: pickOpt });
+        for (const [opt, ks] of options) ks.forEach(k => setOf.set(k, key));
+      }
+    }
+    return { sets, setOf };
+  }
+  const optOf = (a, k) => { const st = a.sets.get(a.setOf.get(k)); for (const [opt, ks] of st.options) if (ks.includes(k)) return opt; };
+  function chooseSet(key, opt) {
+    const a = v3.asm, st = a.sets.get(key); if (!st) return;
+    st.pick = opt;
+    for (const [o, ks] of st.options) ks.forEach(k => { if (a.viewer && a.viewer.has(k)) setOn(k, o === opt, true); });
+    buildV3Strip(true);
+    if (a.viewer) a.viewer.frame();
+    asmStatus(`Đang dùng bộ: ${st.label} / ${opt}`);
   }
   // Với file không có số phiên bản (base / base_castle…): dùng vị trí — trùng chỗ phần lớn và cỡ tương đương.
   const stemNum = name => { const m = name.replace(/\.stl$/i, '').match(/^(.*?)[_\-\s]*\d+$/); return m ? m[1].toLowerCase() : null; };
   function geoVariant(a, b) {
     const A = v3.list[a].name, B = v3.list[b].name;
     if (partKey(A).ver != null || partKey(B).ver != null) return false;
-    if (v3.asm.groupOf.has(a) || v3.asm.groupOf.has(b)) return false;
+    if (v3.asm.groupOf.has(a) || v3.asm.groupOf.has(b) || v3.asm.setOf.has(a) || v3.asm.setOf.has(b)) return false;
     const sa = stemNum(A), sb = stemNum(B);
     if (sa && sa === sb) return false; // hair01 / hair02: các mảnh đánh số
     const o = v3.asm.viewer.overlap(a, b);
@@ -1466,12 +1542,12 @@
   }
   function setOn(k, on) {
     const a = v3.asm; a.on.set(k, on); a.viewer.setVisible(k, on);
-    const c = stripBtnOf(k);
-    if (c) { c.classList.remove('pending'); c.classList.toggle('off', !on); c.classList.toggle('variant', !on && (a.rival.has(k) || a.groupOf.has(k))); }
+    paintBtn(k);
   }
   // Phần mới tải xong.
   function placeVariant(k) {
     const a = v3.asm; if (!a) return;
+    if (a.setOf.has(k)) { setOn(k, optOf(a, k) === a.sets.get(a.setOf.get(k)).pick); return; }
     const key = a.groupOf.get(k);
     if (key != null) {
       const want = a.pick.get(key);
@@ -1498,9 +1574,10 @@
   }
   // Bấm một phần khi đang ghép.
   function toggleAsm(k) {
-    const a = v3.asm; if (!a || !a.viewer.has(k)) return;
+    const a = v3.asm; if (!a || !a.viewer || !a.viewer.has(k)) return;
     const key = a.groupOf.get(k);
     if (a.on.get(k)) { setOn(k, false); asmStatus(); return; }
+    if (a.setOf.has(k)) { const sk = a.setOf.get(k), o = optOf(a, k); if (a.sets.get(sk).pick !== o) return chooseSet(sk, o); setOn(k, true); asmStatus(); return; }
     if (key != null) {
       chooseInGroup(key, k);
       // Đồng bộ phiên bản: các nhóm khác có cùng số vN thì chuyển theo để khớp nối vừa nhau.
@@ -1522,7 +1599,7 @@
     const a = v3.asm; if (!a) return;
     const nOff = [...a.on.values()].filter(on => !on).length;
     v3Status([a.summary || '', extra, nOff ? `${nOff} phần đang ẩn` : '',
-      'Bấm từng ô để ẩn/hiện hoặc đổi bản · 🔍 xem riêng · ⌖ căn lại khung'].filter(Boolean).join(' · '));
+      'Bấm từng phần ở cột phải để ẩn/hiện hoặc đổi bản · 🔍 xem riêng · ⌖ căn lại khung'].filter(Boolean).join(' · '));
   }
   // Mở khung 3D cho cả thư mục (gồm mọi thư mục con). start: danh sách hiện ngay trong lúc dò.
   async function openStlFolder(id, name, { start = null, startIndex = 0, assemble = false } = {}) {

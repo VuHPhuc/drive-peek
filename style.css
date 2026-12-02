@@ -322,15 +322,6 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
   border-radius: 10px; max-width: min(560px, 90vw); text-align: center; pointer-events: none; }
 .v3-msg.err { color: #f2b8b5; pointer-events: auto; }
 .v3d .lb-nav { z-index: 2; }
-.v3-strip { display: flex; gap: 6px; overflow-x: auto; padding: 6px 12px 14px; scrollbar-width: thin; }
-.v3-strip button { flex: none; display: flex; flex-direction: column; align-items: center; gap: 2px; width: 92px;
-  padding: 6px; border-radius: 8px; border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.05);
-  color: #ddd; cursor: pointer; opacity: .7; }
-.v3-strip button:hover { opacity: 1; }
-.v3-strip button.active { opacity: 1; border-color: #a8c7fa; background: rgba(168,199,250,.14); }
-.v3-strip img { width: 64px; height: 48px; object-fit: contain; }
-.v3-strip .nm { font-size: 12px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.v3-strip small { color: #999; font-size: 11px; }
 
 /* ---------- nhãn ---------- */
 .tag-btn { width: 30px; height: 30px; border-radius: 50%; border: 0; background: transparent; display: grid; place-items: center;
@@ -359,20 +350,49 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 .v3-ph { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); max-width: min(520px, 70%); max-height: 70%;
   object-fit: contain; opacity: .45; filter: blur(1px); pointer-events: none; animation: phpulse 1.6s ease-in-out infinite; }
 @keyframes phpulse { 50% { opacity: .25; } }
-.v3-strip button { position: relative; }
-.v3-strip .solo, .v3-strip .eye { display: none; }
-.v3-strip.asm .solo { display: block; position: absolute; right: 3px; top: 2px; font-size: 11px; padding: 2px 3px; border-radius: 5px; opacity: .55; }
-.v3-strip.asm .solo:hover { opacity: 1; background: rgba(255,255,255,.15); }
-.v3-strip.asm .eye { display: block; position: absolute; left: 4px; top: 3px; width: 9px; height: 9px; border-radius: 50%; background: #81c995; }
-.v3-strip.asm button.off { opacity: .4; border-style: dashed; background: transparent; border-color: rgba(255,255,255,.25); }
-.v3-strip.asm button.off .eye { background: transparent; border: 1.5px solid #999; }
-.v3-strip.asm button.variant::after { content: 'bản khác'; position: absolute; bottom: 2px; right: 4px; font-size: 9.5px; color: #fdd663; }
-.v3-strip.asm button.pending .eye { background: #777; }
-.v3-strip.asm { align-items: stretch; }
-.v3-strip .grp { flex: none; display: flex; gap: 4px; align-items: stretch; padding: 18px 6px 6px; border-radius: 10px;
-  background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.08); position: relative; }
-.v3-strip .grp .glabel { position: absolute; left: 8px; top: 2px; font-size: 11px; font-weight: 600; color: #a8c7fa; text-transform: none; white-space: nowrap; }
-.v3-strip .grp.rest .glabel { color: #999; }
-.v3-strip .grp button { width: 80px; }
 .lb-pill.sync { opacity: .6; }
 .lb-pill.sync.on { opacity: 1; border-color: #a8c7fa; color: #a8c7fa; }
+
+/* 3D: danh sách phần ở cột phải */
+.lightbox.v3d { grid-template-columns: minmax(0, 1fr) 280px; grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-areas: "top top" "stage side" "status side"; }
+.v3d > .lb-top { grid-area: top; }
+.v3d > .v3-stage { grid-area: stage; }
+.v3d > .lb-status { grid-area: status; padding: 4px 12px 10px; }
+.v3-strip { grid-area: side; overflow-y: auto; overflow-x: hidden; padding: 4px 10px 14px 6px; display: flex; flex-direction: column; gap: 4px;
+  border-left: 1px solid rgba(255,255,255,.08); scrollbar-width: thin; overscroll-behavior: contain; }
+.v3-strip button[data-k] { position: relative; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 4px 8px;
+  border-radius: 8px; border: 1px solid transparent; background: rgba(255,255,255,.04); color: #ddd; cursor: pointer; text-align: left; opacity: .8; flex: none; }
+.v3-strip button[data-k]:hover { opacity: 1; background: rgba(255,255,255,.1); }
+.v3-strip button[data-k].active { opacity: 1; border-color: #a8c7fa; background: rgba(168,199,250,.14); }
+.v3-strip img { width: 44px; height: 36px; object-fit: contain; flex: none; order: -1; }
+.v3-strip .txt { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.v3-strip .nm { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.v3-strip small { color: #999; font-size: 11px; }
+.v3-strip .eye, .v3-strip .solo { display: none; }
+.v3-strip.asm .eye { display: block; flex: none; width: 10px; height: 10px; border-radius: 50%; background: #81c995; order: -2; }
+.v3-strip.asm .solo { display: block; flex: none; font-size: 12px; padding: 3px 4px; border-radius: 6px; opacity: .5; }
+.v3-strip.asm .solo:hover { opacity: 1; background: rgba(255,255,255,.15); }
+.v3-strip.asm button[data-k].active { border-color: transparent; background: rgba(255,255,255,.07); }
+.v3-strip.asm button.off { opacity: .45; background: transparent; border: 1px dashed rgba(255,255,255,.22); }
+.v3-strip.asm button.off .eye { background: transparent; border: 1.5px solid #999; }
+.v3-strip.asm button.pending .eye { background: #666; }
+.v3-strip.asm button.pending { opacity: .55; }
+.v3-strip.asm button.failed .eye { background: #f28b82; }
+.v3-strip.asm button.variant .txt small::after { content: ' · bản khác'; color: #fdd663; }
+.v3-strip .grp { display: flex; flex-direction: column; gap: 3px; padding: 6px; border-radius: 10px; background: rgba(255,255,255,.03);
+  border: 1px solid rgba(255,255,255,.07); flex: none; }
+.v3-strip .glabel { font-size: 11.5px; font-weight: 600; color: #a8c7fa; padding: 2px 4px 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.v3-strip .grp.set { border-color: rgba(253,214,99,.35); }
+.v3-strip .grp.set .glabel { color: #fdd663; }
+.v3-strip .grp.rest .glabel { color: #aaa; }
+.v3-strip .chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 2px 4px; }
+.v3-strip .chip { border: 1px solid rgba(255,255,255,.2); background: transparent; color: #ccc; border-radius: 999px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+.v3-strip .chip:hover { background: rgba(255,255,255,.1); }
+.v3-strip .chip.on { background: #fdd663; border-color: #fdd663; color: #222; font-weight: 600; }
+.v3-strip .chip small { color: inherit; opacity: .7; }
+@media (max-width: 720px) {
+  .lightbox.v3d { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr) auto minmax(0, 36vh);
+    grid-template-areas: "top" "stage" "status" "side"; }
+  .v3-strip { border-left: 0; border-top: 1px solid rgba(255,255,255,.08); padding: 6px 10px 12px; }
+}
