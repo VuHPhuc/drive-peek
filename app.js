@@ -1529,23 +1529,14 @@
     if (a.viewer) a.viewer.frame();
     asmStatus(`Đang dùng bộ: ${st.label} / ${opt}`);
   }
-  // Với file không có số phiên bản (base / base_castle…): dùng vị trí — trùng chỗ phần lớn và cỡ tương đương.
-  const stemNum = name => { const m = name.replace(/\.stl$/i, '').match(/^(.*?)[_\-\s]*\d+$/); return m ? m[1].toLowerCase() : null; };
-  // Cặp từ chỉ hai mảnh bổ sung nhau (hair_front + hair_back), không phải hai bản.
-  const PAIRS = [['front', 'back'], ['top', 'bottom'], ['upper', 'lower'], ['inner', 'outer'], ['inside', 'outside'], ['head', 'body']];
+  // Không tự ẩn theo vị trí trùng nhau nữa (hay nhầm: mask/head, tóc/đầu, váy/chân). Chỉ ghép cặp khi tên
+  // ghi rõ: cùng tên, khác đuôi _sfw / _nsfw (legs_sfw ↔ legs_nsfw).
+  const untag = name => name.replace(/\.stl$/i, '').replace(/(^|[_\-\s])n?sfw(?=[_\-\s]|$)/i, '$1').toLowerCase();
   function geoVariant(a, b) {
     const A = v3.list[a].name, B = v3.list[b].name;
-    if (partKey(A).ver != null || partKey(B).ver != null) return false;
     if (v3.asm.groupOf.has(a) || v3.asm.groupOf.has(b) || v3.asm.setOf.has(a) || v3.asm.setOf.has(b)) return false;
-    const sa = stemNum(A), sb = stemNum(B);
-    if (sa && sa === sb) return false; // hair01 / hair02: các mảnh đánh số
-    // Hộp bao của các phần một nhân vật chồng lên nhau rất nhiều (tóc trùm đầu, váy trùm chân), nên chỉ coi là
-    // hai bản khi tên cũng cùng gốc: base / base_castle, legs_sfw / legs_nsfw. head / hair_front thì không.
-    const ta = tokens(A), tb = tokens(B);
-    if (![...ta].some(w => tb.has(w))) return false;
-    if (PAIRS.some(([x, y]) => (ta.has(x) && tb.has(y)) || (ta.has(y) && tb.has(x)))) return false;
-    const o = v3.asm.viewer.overlap(a, b);
-    return o.inter > 0.7 && o.ratio > 0.45;
+    const ta = tagOf(A), tb = tagOf(B);
+    return !!ta && !!tb && ta !== tb && untag(A) === untag(B);
   }
   function setOn(k, on) {
     const a = v3.asm; a.on.set(k, on); a.viewer.setVisible(k, on);

@@ -179,16 +179,6 @@ window.STL = (() => {
       newSet() { manual = null; hint = null; },
       has: i => meshes.has(i),
       setVisible(i, on) { const m = meshes.get(i); if (m) m.visible = on; },
-      // Mức trùng chỗ của hai phần: thể tích giao / thể tích phần nhỏ hơn, và tỉ lệ kích thước.
-      overlap(i, j) {
-        const a = meshes.get(i), b = meshes.get(j);
-        if (!a || !b) return { inter: 0, ratio: 0 };
-        const A = a.geometry.boundingBox, B = b.geometry.boundingBox;
-        const vol = bx => { const v = bx.getSize(new THREE.Vector3()); return Math.max(v.x, 1e-9) * Math.max(v.y, 1e-9) * Math.max(v.z, 1e-9); };
-        const I = A.clone().intersect(B);
-        const vi = I.isEmpty() ? 0 : vol(I), va = vol(A), vb = vol(B);
-        return { inter: vi / Math.min(va, vb), ratio: Math.min(va, vb) / Math.max(va, vb) };
-      },
       frame() { resize(); frame(L, s, aspect(), controls); },
       reset() { controls.reset(); },
       get spinning() { return controls.autoRotate; },
