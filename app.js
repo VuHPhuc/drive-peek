@@ -1416,7 +1416,7 @@
     const pick = new Map([...groups].map(([key, ks]) => [key, ks.slice().sort((a, b) => verOf(list[a].name) - verOf(list[b].name) || a - b)[0]]));
     v3.asm = { on: new Map(), rival: new Map(), failed: new Set(), viewer: null, groups, groupOf, pick, sets, setOf };
     markStrip('all'); v3Status('');
-    $('#v3Sync').hidden = !groups.size;
+    $('#v3Sync').hidden = !groups.size && !list.some(f => tagOf(f.name));
     const viewer = await prepare(); if (!viewer || tok !== v3.token) return;
     const signal = v3.ctrl.signal;
     viewer.clear(); viewer.spin(v3.spin); showPh(null);
@@ -1598,9 +1598,21 @@
       asmStatus(synced.length ? `Đã chuyển theo v${String(v).padStart(2, '0')}: ${synced.join(', ')}` : '');
       return;
     }
+    geoPick(k);
+    // Đồng bộ kiểu: bật legs_nsfw thì dress_sfw / torso_sfw cũng đổi sang bản _nsfw tương ứng.
+    const tg = tagOf(v3.list[k].name), synced = [];
+    if (v3.sync && tg) for (const j of [...a.on.keys()]) {
+      if (!a.on.get(j) || !tagOf(v3.list[j].name) || tagOf(v3.list[j].name) === tg) continue;
+      const m = [...a.on.keys()].find(x => !a.on.get(x) && tagOf(v3.list[x].name) === tg && geoVariant(x, j));
+      if (m != null) { geoPick(m); synced.push(v3.list[m].name.replace(/\.stl$/i, '')); }
+    }
+    asmStatus(synced.length ? `Đã chuyển theo ${tg}: ${synced.join(', ')}` : '');
+  }
+  const tagOf = name => { const m = name.replace(/\.stl$/i, '').match(/(?:^|[_\-\s])(n?sfw)(?=[_\-\s]|$)/i); return m ? m[1].toLowerCase() : null; };
+  function geoPick(k) {
+    const a = v3.asm;
     for (const j of a.on.keys()) if (j !== k && a.on.get(j) && geoVariant(k, j)) { a.rival.set(j, k); setOn(j, false); }
     a.rival.delete(k); setOn(k, true);
-    asmStatus();
   }
   function asmStatus(extra = '') {
     const a = v3.asm; if (!a) return;
@@ -1635,7 +1647,7 @@
   $('#v3All').onclick = () => assembleAll();
   $('#v3Reset').onclick = () => { if (!v3.viewer) return; if (v3.asm) v3.viewer.frame(); else v3.viewer.reset(); };
   $('#v3Sync').onclick = () => { v3.sync = !v3.sync; store.set('dp_sync', v3.sync); $('#v3Sync').classList.toggle('on', v3.sync); $('#v3Sync').title = syncTitle(); };
-  const syncTitle = () => v3.sync ? 'Đồng bộ phiên bản: BẬT — chọn v02 ở một phần thì các phần khác có v02 cũng chuyển theo' : 'Đồng bộ phiên bản: TẮT — tự phối từng phần';
+  const syncTitle = () => v3.sync ? 'Đồng bộ phiên bản: BẬT — chọn v02 (hoặc _nsfw) ở một phần thì các phần cùng loại cũng chuyển theo' : 'Đồng bộ phiên bản: TẮT — tự phối từng phần';
   $('#v3Sync').classList.toggle('on', v3.sync); $('#v3Sync').title = syncTitle();
   // ⇅: đổi chiều đứng khi mô hình bị nằm/ngược (tự nhận → Z lên → Y lên → … → tự nhận).
   const UP_ORDER = [null, '-z', '-y', '-x', '+z', '+y', '+x'];
