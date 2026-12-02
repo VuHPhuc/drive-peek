@@ -257,7 +257,7 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 .lb-stage img.loading { filter: blur(6px) brightness(.85); }
 .lb-empty { color: #bbb; font-size: 16px; text-align: center; }
 .lb-nav {
-  position: absolute; top: 50%; transform: translateY(-50%); width: 48px; height: 48px; border-radius: 50%;
+  position: absolute; z-index: 2; top: 50%; transform: translateY(-50%); width: 48px; height: 48px; border-radius: 50%;
   border: 0; background: rgba(255,255,255,.1); color: #fff; font-size: 30px; line-height: 1; cursor: pointer;
 }
 .lb-nav:hover { background: rgba(255,255,255,.22); }
