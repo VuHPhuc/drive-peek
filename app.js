@@ -1015,9 +1015,15 @@
     if (visuals.length) out.push(el('div', { class: 'section-title' }, `Ảnh (${visuals.length})`), el('div', { class: 'grid' }, visuals.map((f, i) => imageCard(f, i, visuals))));
     if (models.length) {
       const list = models.map(f => slimStl(f, ''));
+      // Trong một thư mục có thư mục con (vd. TORSO/), ghép và lướt phải gồm cả STL bên trong chúng.
+      const here = state.path.length ? state.path[state.path.length - 1] : null;
+      const deep = !!(here && folders.length);
+      const title = () => ($('#crumbs .cur') || {}).textContent || 'STL trong thư mục';
+      const open = i => deep ? openStlFolder(here, title(), { start: list, startIndex: i }) : openStl(list, i, { title: 'STL trong thư mục' });
+      const assemble = () => deep ? openStlFolder(here, title(), { assemble: true }) : openStl(list, 0, { title: 'STL trong thư mục', assemble: true });
       out.push(el('div', { class: 'section-title' }, `Mô hình 3D – STL (${models.length})`,
-        models.length > 1 ? el('button', { class: 'link-btn', onclick: () => openStl(list, 0, { title: 'STL trong thư mục', assemble: true }) }, 'Ghép tất cả xem 3D') : null),
-      el('div', { class: 'grid' }, models.map((f, i) => stlCard(f, i, list))));
+        models.length > 1 || deep ? el('button', { class: 'link-btn', onclick: assemble }, deep ? 'Ghép tất cả xem 3D (gồm cả thư mục con)' : 'Ghép tất cả xem 3D') : null),
+      el('div', { class: 'grid' }, models.map((f, i) => stlCard(f, i, list, open))));
     }
     if (others.length) out.push(el('div', { class: 'section-title' }, `Tệp (${others.length})`), el('div', { class: 'grid' }, others.map(fileCard)));
     if (!out.length) out.push(el('div', { class: 'state' }, q || tf ? 'Không có mục nào khớp bộ lọc.' : (state.path.length ? 'Thư mục trống.' : 'Không có kết quả.')));
@@ -1121,10 +1127,10 @@
   }
 
   // Ô file STL: ảnh thu nhỏ vẽ từ mô hình, bấm để xem 3D.
-  function stlCard(f, i, list) {
+  function stlCard(f, i, list, open) {
     const s = list[i];
-    const card = el('div', { class: 'card stl', tabindex: '0', 'data-i': i, onclick: () => openStl(list, i, { title: 'STL trong thư mục' }),
-      onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openStl(list, i, { title: 'STL trong thư mục' }); } } },
+    const card = el('div', { class: 'card stl', tabindex: '0', 'data-i': i, onclick: () => open(i),
+      onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(i); } } },
       el('div', { class: 'thumb' }, el('div', { class: 'stlbox' }, el('div', { class: 'shimmer' })), el('span', { class: 'badge-3d' }, '3D'), el('span', { class: 'quick' }, '🧊 Xem 3D')),
       el('div', { class: 'meta', html: ICON_CUBE },
         el('span', { class: 'name', title: f.name }, f.name),
@@ -1437,16 +1443,18 @@
     v3Status([a.summary || '', hidden.length ? `Đang ẩn: ${hidden.slice(0, 6).join(', ')}${hidden.length > 6 ? '…' : ''}` : '',
       'Bấm từng phần bên dưới để ẩn/hiện · 🔍 để xem riêng'].filter(Boolean).join(' · '));
   }
-  async function openStlFolder(id, name) {
+  // Mở khung 3D cho cả thư mục (gồm mọi thư mục con). start: danh sách hiện ngay trong lúc dò.
+  async function openStlFolder(id, name, { start = null, startIndex = 0, assemble = false } = {}) {
     const pv = pvMem.get(id) || {};
-    const start = pv.stl ? [pv.stl] : [];
-    const token = openStl(start, 0, { title: name, folder: { id, name }, status: 'Đang tìm tất cả file STL trong thư mục…' });
-    if (!start.length) v3Msg('Đang tìm file STL…');
+    if (!start) start = assemble ? [] : (pv.stl ? [pv.stl] : []);
+    const token = openStl(start, assemble ? 0 : startIndex, { title: name, folder: { id, name }, status: 'Đang tìm tất cả file STL trong thư mục và thư mục con…' });
+    if (!start.length || assemble) v3Msg('Đang tìm file STL trong cả thư mục con…');
     try {
       const r = await findImages(id, FULL, {});
       if (v3.session !== token) return;
       const list = sortStls(r.stls);
       if (!list.length) { v3Msg('Thư mục này không có file STL.', true); return; }
+      if (assemble) { v3.list = list; buildV3Strip(); assembleAll(); return; }
       const curId = v3.list[v3.index] && v3.list[v3.index].id;
       v3.list = list; buildV3Strip();
       const keep = list.findIndex(x => x.id === curId);
