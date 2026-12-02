@@ -559,7 +559,7 @@
     thumbMem.clear(); memBufs.clear(); memBytes = 0; store.del('dp_stlidx');
     vault.idb('readwrite', s => {
       const r = s.getAllKeys();
-      r.onsuccess = () => r.result.filter(k => /^(th|stl):/.test(String(k))).forEach(k => s.delete(k));
+      r.onsuccess = () => r.result.filter(k => /^(th\d*|stl):/.test(String(k))).forEach(k => s.delete(k));
       return r;
     }).catch(() => {});
     resetData();
@@ -583,7 +583,7 @@
   // ---------- ảnh thu nhỏ STL (vẽ bằng three.js, lưu trong IndexedDB) ----------
   const thumbMem = new Map();
   const thumbLimit = limiter(2);
-  const thumbKey = f => `th:${f.id}:${f.m || f.modifiedTime || ''}`;
+  const thumbKey = f => `th2:${f.id}:${f.m || f.modifiedTime || ''}`;
   const idbGet = k => vault.idb('readonly', s => s.get(k)).catch(() => null);
   const idbPut = (k, v) => vault.idb('readwrite', s => s.put(v, k)).catch(() => {});
   function stlThumb(f, wanted) {
@@ -1262,7 +1262,7 @@
     v3.list = list; v3.title = title; v3.folder = folder; v3.token++; v3.session++;
     $('#v3Name').textContent = title; $('#v3Path').textContent = ''; $('#v3Count').textContent = ''; v3Msg(''); v3Status('');
     v3El.hidden = false; document.body.style.overflow = 'hidden';
-    if (v3.viewer) v3.viewer.setActive(true);
+    if (v3.viewer) { v3.viewer.setActive(true); v3.viewer.newSet(); }
     pauseThumbs();
     if (v3.pre) v3.pre.abort();
     v3.pre = new AbortController();
@@ -1461,6 +1461,15 @@
   $('#v3Next').onclick = () => showStl(v3.index + 1);
   $('#v3All').onclick = () => assembleAll();
   $('#v3Reset').onclick = () => v3.viewer && v3.viewer.reset();
+  // ⇅: đổi chiều đứng khi mô hình bị nằm/ngược (tự nhận → Z lên → Y lên → … → tự nhận).
+  const UP_ORDER = [null, '-z', '-y', '-x', '+z', '+y', '+x'];
+  const UP_NAME = { '-z': 'Z hướng lên', '-y': 'Y hướng lên', '-x': 'X hướng lên', '+z': 'Z hướng xuống', '+y': 'Y hướng xuống', '+x': 'X hướng xuống' };
+  $('#v3Up').onclick = () => {
+    const vw = v3.viewer; if (!vw) return;
+    const next = UP_ORDER[(UP_ORDER.indexOf(vw.manual) + 1) % UP_ORDER.length];
+    vw.setDown(next);
+    v3Status(next ? `Chiều đứng: ${UP_NAME[next]} (bấm ⇅ tiếp để đổi)` : `Chiều đứng: tự nhận (${UP_NAME[vw.down] || ''})`);
+  };
   $('#v3Spin').onclick = () => { v3.spin = !v3.spin; store.set('dp_spin', v3.spin); if (v3.viewer) v3.viewer.spin(v3.spin); $('#v3Spin').classList.toggle('on', v3.spin); };
   $('#v3Spin').classList.toggle('on', v3.spin);
   document.addEventListener('keydown', e => {
