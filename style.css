@@ -368,3 +368,11 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 .v3-strip.asm button.off .eye { background: transparent; border: 1.5px solid #999; }
 .v3-strip.asm button.variant::after { content: 'bản khác'; position: absolute; bottom: 2px; right: 4px; font-size: 9.5px; color: #fdd663; }
 .v3-strip.asm button.pending .eye { background: #777; }
+.v3-strip.asm { align-items: stretch; }
+.v3-strip .grp { flex: none; display: flex; gap: 4px; align-items: stretch; padding: 18px 6px 6px; border-radius: 10px;
+  background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.08); position: relative; }
+.v3-strip .grp .glabel { position: absolute; left: 8px; top: 2px; font-size: 11px; font-weight: 600; color: #a8c7fa; text-transform: none; white-space: nowrap; }
+.v3-strip .grp.rest .glabel { color: #999; }
+.v3-strip .grp button { width: 80px; }
+.lb-pill.sync { opacity: .6; }
+.lb-pill.sync.on { opacity: 1; border-color: #a8c7fa; color: #a8c7fa; }

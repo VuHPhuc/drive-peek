@@ -86,7 +86,10 @@ window.STL = (() => {
     const { THREE } = L;
     s.holder.position.set(0, 0, 0);
     s.holder.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(s.holder);
+    // Chỉ căn theo các phần đang hiện (phần ẩn — bản thay thế — không làm lệch khung).
+    const box = new THREE.Box3();
+    s.model.children.forEach(m => { if (m.visible) box.expandByObject(m); });
+    if (box.isEmpty()) box.setFromObject(s.holder);
     if (box.isEmpty()) return;
     const size = box.getSize(new THREE.Vector3()), center = box.getCenter(new THREE.Vector3());
     s.holder.position.copy(center).negate();
