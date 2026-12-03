@@ -171,7 +171,9 @@
   }
 
   // ---------- Đăng nhập Google (để xem Drive riêng) ----------
-  const SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
+  // drive.readonly: xem Drive. drive.appdata: chỉ một thư mục ẩn riêng của web này để lưu nhãn (đồng bộ giữa các máy),
+  // không đọc/ghi được file nào khác.
+  const SCOPE = 'https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.appdata';
   const auth = { token: null, exp: 0, email: '' };
   // Giữ cả token đã hết hạn để biết người dùng từng đăng nhập (sẽ tự gia hạn).
   { const t = store.get('dp_tok'); if (t && t.token) Object.assign(auth, t); }
@@ -215,7 +217,7 @@
         auth.email = (about.user && about.user.emailAddress) || '';
       } catch { /* không quan trọng */ }
       saveToken();
-      resetData(); updateAuthUi();
+      resetData(); updateAuthUi(); syncTags();
       if (!location.hash.replace(/^#\/?/, '')) go(['root']); else route();
     } catch (e) { flash('Đăng nhập không thành công: ' + e.message); }
   }
@@ -253,7 +255,7 @@
     const wasBlocked = !signedIn();
     renewing = requestToken({ prompt: '', login_hint: auth.email || undefined })
       .then(() => {
-        saveToken(); updateAuthUi();
+        saveToken(); updateAuthUi(); syncTags();
         if (wasBlocked) { resetData(); route(); }
         flash('Đã tự gia hạn đăng nhập Google ✓', 'ok');
       })
@@ -924,16 +926,94 @@
     renderGrid();
   }
 
-  // ---------- nhãn (lưu trong trình duyệt) ----------
-  const tagsAll = () => store.get('dp_tags', {});
+  // ---------- nhãn ----------
+  // Lưu trong trình duyệt và (khi đăng nhập Google) đồng bộ qua thư mục ẩn appDataFolder của tài khoản, nên máy nhà
+  // và máy công ty dùng chung. Chỉ lưu id + tên thư mục + nhãn, không lưu ảnh. Bỏ hết nhãn thì giữ lại mục rỗng có
+  // thời điểm, để máy khác biết là đã bỏ (không bị gộp lại).
+  const tagsRaw = () => store.get('dp_tags', {});
+  const tagsAll = () => { const o = {}; for (const [id, v] of Object.entries(tagsRaw())) if (v && v.t && v.t.length) o[id] = v; return o; };
   const tagsOf = id => (tagsAll()[id] || {}).t || [];
   function toggleTag(id, name, tag) {
-    const all = tagsAll();
+    const all = tagsRaw();
     const cur = new Set((all[id] || {}).t || []);
     if (cur.has(tag)) cur.delete(tag); else cur.add(tag);
-    if (cur.size) all[id] = { n: name, t: Object.keys(TAGS).filter(t => cur.has(t)), at: Date.now() };
-    else delete all[id];
+    all[id] = { n: name, t: Object.keys(TAGS).filter(t => cur.has(t)), at: Date.now() };
     store.set('dp_tags', all);
+    clearTimeout(tagSync.timer); tagSync.timer = setTimeout(() => syncTags(), 1200);
+  }
+  const SYNC_NAME = 'drive-peek-tags.json';
+  const tagSync = { id: null, timer: null, busy: null, again: false, last: 0, state: '' }; // state: '' | 'ok' | 'need' | 'err'
+  async function gfetch(url, opts = {}) {
+    if (renewing) await renewing.catch(() => {});
+    const r = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), Authorization: 'Bearer ' + auth.token } });
+    if (!r.ok) { const e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
+    return r;
+  }
+  const sameTags = (a, b) => {
+    const ka = Object.keys(a), kb = Object.keys(b);
+    return ka.length === kb.length && ka.every(k => b[k] && (b[k].at || 0) === (a[k].at || 0) && String(b[k].t) === String(a[k].t));
+  };
+  function mergeTags(a, b) {
+    const o = { ...a };
+    for (const [id, v] of Object.entries(b || {})) if (v && (!o[id] || (v.at || 0) > (o[id].at || 0))) o[id] = v;
+    return o;
+  }
+  function syncTags() {
+    if (!signedIn()) return Promise.resolve();
+    if (tagSync.busy) { tagSync.again = true; return tagSync.busy; }
+    const D = 'https://www.googleapis.com/drive/v3/files', U = 'https://www.googleapis.com/upload/drive/v3/files';
+    tagSync.busy = (async () => {
+      try {
+        // Tìm file (nếu hai máy lỡ tạo hai file cùng lúc thì gộp cả hai, giữ file đầu).
+        const ls = await (await gfetch(`${D}?spaces=appDataFolder&fields=files(id)&orderBy=createdTime&q=${encodeURIComponent(`name='${SYNC_NAME}' and trashed=false`)}`)).json();
+        const ids = (ls.files || []).map(f => f.id);
+        tagSync.id = ids[0] || null;
+        let remote = {};
+        for (const id of ids) {
+          const j = await (await gfetch(`${D}/${id}?alt=media`)).json().catch(() => ({}));
+          remote = mergeTags(remote, j.tags);
+        }
+        const local = tagsRaw(), merged = mergeTags(local, remote);
+        if (!sameTags(merged, local)) { store.set('dp_tags', merged); tagsChanged(); }
+        if (!tagSync.id || !sameTags(merged, remote) || ids.length > 1) {
+          const body = JSON.stringify({ v: 1, tags: merged });
+          if (tagSync.id) await gfetch(`${U}/${tagSync.id}?uploadType=media`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body });
+          else {
+            const fd = new FormData();
+            fd.append('metadata', new Blob([JSON.stringify({ name: SYNC_NAME, parents: ['appDataFolder'], mimeType: 'application/json' })], { type: 'application/json' }));
+            fd.append('file', new Blob([body], { type: 'application/json' }));
+            tagSync.id = (await (await gfetch(`${U}?uploadType=multipart&fields=id`, { method: 'POST', body: fd })).json()).id;
+          }
+          for (const id of ids.slice(1)) await gfetch(`${D}/${id}`, { method: 'DELETE' }).catch(() => {});
+        }
+        tagSync.state = 'ok'; tagSync.last = Date.now();
+      } catch (e) {
+        // 403: token cũ chưa có quyền drive.appdata → cần bấm "Bật đồng bộ" một lần.
+        tagSync.state = e.status === 403 || e.status === 401 ? 'need' : 'err';
+      }
+    })().finally(() => { tagSync.busy = null; if (tagSync.again) { tagSync.again = false; syncTags(); } });
+    return tagSync.busy;
+  }
+  // Nhãn vừa đổi từ máy khác: vẽ lại.
+  function tagsChanged() {
+    document.querySelectorAll('.card.folder[data-id]').forEach(c => { if (c.querySelector('.tagrow')) paintTags(c); });
+    const h = location.hash.replace(/^#\/?/, '');
+    if (h === '' || h === 'tagged') route();
+    else if ($('#tagFilter').value && state.items.length) renderGrid();
+  }
+  async function enableTagSync() {
+    try {
+      await loadGsi();
+      await requestToken({ prompt: '', login_hint: auth.email || undefined });
+      saveToken(); updateAuthUi();
+      await syncTags();
+      flash(tagSync.state === 'ok' ? 'Đã bật đồng bộ nhãn giữa các máy ✓' : 'Chưa đồng bộ được nhãn — thử lại sau.', tagSync.state === 'ok' ? 'ok' : 'error');
+    } catch (e) { flash('Chưa bật được đồng bộ: ' + e.message); }
+  }
+  function syncNote() {
+    if (!signedIn()) return el('div', { class: 'tm-note' }, 'Nhãn chỉ lưu trên máy này. Đăng nhập Google để dùng chung giữa các máy.');
+    if (tagSync.state === 'need') return el('button', { type: 'button', class: 'tm-sync', onclick: e => { e.stopPropagation(); closeTagMenu(); enableTagSync(); } }, '☁ Bật đồng bộ nhãn giữa các máy');
+    return el('div', { class: 'tm-note' }, tagSync.state === 'ok' ? '☁ Đã đồng bộ với tài khoản Google' : '☁ Đồng bộ với tài khoản Google');
   }
   function paintTags(card) {
     const t = tagsOf(card.dataset.id);
@@ -959,7 +1039,7 @@
         document.querySelectorAll(`.card.folder[data-id="${CSS.escape(id)}"]`).forEach(paintTags);
         if ($('#tagFilter').value) renderGrid();
       } }, el('span', { class: 'chk' }), label);
-    }));
+    }), syncNote());
     m._card = card;
     document.body.append(m);
     const r = btn.getBoundingClientRect();
@@ -1819,5 +1899,6 @@
   window.addEventListener('hashchange', route);
   $('#tagFilter').addEventListener('change', () => { if (state.view && state.items.length) renderGrid(); });
   scheduleRenew();
-  vault.load().catch(() => {}).finally(() => { updateKeyBtn(); route(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - tagSync.last > 30e3) syncTags(); });
+  vault.load().catch(() => {}).finally(() => { updateKeyBtn(); route(); syncTags(); });
 })();
