@@ -250,14 +250,15 @@
   function onRenewGesture(e) {
     if (e.type === 'keydown' && !['Enter', ' '].includes(e.key)) return;
     if (!window.google || !google.accounts || !google.accounts.oauth2) return; // GSI chưa tải xong: đợi lần bấm sau
-    if (e.target.closest && e.target.closest('#signOutBtn')) return;
+    if (e.target.closest && e.target.closest('#signOutBtn, .tm-sync')) return;
     disarmRenew();
-    const wasBlocked = !signedIn();
+    const wasBlocked = !signedIn(), forSync = tagSync.state === 'need';
     renewing = requestToken({ prompt: '', login_hint: auth.email || undefined })
-      .then(() => {
-        saveToken(); updateAuthUi(); syncTags();
+      .then(async () => {
+        saveToken(); updateAuthUi();
         if (wasBlocked) { resetData(); route(); }
-        flash('Đã tự gia hạn đăng nhập Google ✓', 'ok');
+        await syncTags();
+        flash(forSync && tagSync.state === 'ok' ? 'Đã bật đồng bộ nhãn giữa các máy ✓' : 'Đã tự gia hạn đăng nhập Google ✓', 'ok');
       })
       .catch(() => { if (!signedIn()) armRenew(); })
       .finally(() => { renewing = null; });
@@ -988,8 +989,10 @@
         }
         tagSync.state = 'ok'; tagSync.last = Date.now();
       } catch (e) {
-        // 403: token cũ chưa có quyền drive.appdata → cần bấm "Bật đồng bộ" một lần.
+        // 403: token cũ chưa có quyền drive.appdata. Trình duyệt chỉ cho mở cửa sổ Google ngay sau khi người dùng
+        // bấm, nên lần bấm kế tiếp ở bất kỳ đâu sẽ tự xin thêm quyền (Google hỏi một lần, bấm Cho phép là xong).
         tagSync.state = e.status === 403 || e.status === 401 ? 'need' : 'err';
+        if (tagSync.state === 'need' && !renewing && !tagSync.asked) { tagSync.asked = true; armRenew(); } // chỉ hỏi tự động một lần mỗi lần mở trang
       }
     })().finally(() => { tagSync.busy = null; if (tagSync.again) { tagSync.again = false; syncTags(); } });
     return tagSync.busy;
