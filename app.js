@@ -253,15 +253,16 @@
     if (e.target.closest && e.target.closest('#signOutBtn, .tm-sync')) return;
     disarmRenew();
     const wasBlocked = !signedIn(), forSync = tagSync.state === 'need';
-    renewing = requestToken({ prompt: '', login_hint: auth.email || undefined })
-      .then(async () => {
-        saveToken(); updateAuthUi();
-        if (wasBlocked) { resetData(); route(); }
-        await syncTags();
-        flash(forSync && tagSync.state === 'ok' ? 'Đã bật đồng bộ nhãn giữa các máy ✓' : 'Đã tự gia hạn đăng nhập Google ✓', 'ok');
-      })
-      .catch(() => { if (!signedIn()) armRenew(); })
-      .finally(() => { renewing = null; });
+    // `renewing` chỉ gồm việc lấy token: các request Drive đang chờ nó sẽ chạy tiếp ngay khi có token. Việc làm sau
+    // (vẽ lại, đồng bộ nhãn) để ngoài — nếu để trong, đồng bộ nhãn lại chờ `renewing` → kẹt, trang đứng mãi.
+    const got = requestToken({ prompt: '', login_hint: auth.email || undefined }).then(() => { saveToken(); updateAuthUi(); });
+    renewing = got.finally(() => { renewing = null; });
+    renewing.catch(() => {});
+    got.then(async () => {
+      if (wasBlocked) { resetData(); route(); }
+      await syncTags();
+      flash(forSync && tagSync.state === 'ok' ? 'Đã bật đồng bộ nhãn giữa các máy ✓' : 'Đã tự gia hạn đăng nhập Google ✓', 'ok');
+    }, () => { if (!signedIn()) armRenew(); });
   }
   function signOut() {
     if (auth.token && window.google && google.accounts && google.accounts.oauth2) google.accounts.oauth2.revoke(auth.token, () => {});
@@ -1254,13 +1255,27 @@
       el('div', { class: 'sub' }, [extOf(f.name), fmtSize(f.size)].filter(Boolean).join(' · ')));
   }
 
+  // ---------- nút Lùi (chuột/trình duyệt) khi đang xem ảnh / 3D ----------
+  // Mở khung xem thì thêm một mục lịch sử cùng địa chỉ; bấm Lùi chỉ đóng khung xem, vẫn ở thư mục đang mở.
+  let skipPop = false;
+  const viewerOpen = () => !$('#lightbox').hidden || !$('#viewer3d').hidden;
+  function pushView() { if (!(history.state && history.state.dpView)) history.pushState({ dpView: 1 }, ''); }
+  function popView() { if (history.state && history.state.dpView) { skipPop = true; history.back(); } }
+  window.addEventListener('popstate', () => {
+    if (skipPop) { skipPop = false; return; }
+    if (viewerOpen()) { closeLightbox(); closeStl(); }
+  });
+  // Đóng do người dùng bấm ✕ / Esc / ra ngoài: bỏ luôn mục lịch sử đã thêm.
+  const closeLightboxUI = () => { closeLightbox(); popView(); };
+  const closeStlUI = () => { closeStl(); popView(); };
+
   // ---------- lightbox ----------
   const lb = { list: [], index: 0, token: 0, folder: null };
   const lbEl = $('#lightbox'), lbImg = $('#lbImg'), lbStrip = $('#lbStrip');
 
   function openLightbox(list, index, { title, folder = null, status = '' } = {}) {
     lb.list = list; lb.index = index; lb.token++; lb.folder = folder; lb.title = title;
-    lbEl.hidden = false; document.body.style.overflow = 'hidden';
+    lbEl.hidden = false; document.body.style.overflow = 'hidden'; pushView();
     $('#lbGo').hidden = !folder; $('#lbStl').hidden = true;
     setStatus(status);
     buildStrip(); show(index);
@@ -1351,7 +1366,7 @@
     closeLightbox();
     v3.list = list; v3.title = title; v3.folder = folder; v3.token++; v3.session++;
     $('#v3Name').textContent = title; $('#v3Path').textContent = ''; $('#v3Count').textContent = ''; v3Msg(''); v3Status('');
-    v3El.hidden = false; document.body.style.overflow = 'hidden';
+    v3El.hidden = false; document.body.style.overflow = 'hidden'; pushView();
     if (v3.viewer) { v3.viewer.setActive(true); v3.viewer.newSet(); }
     pauseThumbs();
     if (v3.pre) v3.pre.abort();
@@ -1716,7 +1731,7 @@
       if (v3.session === token) v3Status('Lỗi: ' + errText(e));
     }
   }
-  $('#v3Close').onclick = closeStl;
+  $('#v3Close').onclick = closeStlUI;
   $('#v3Prev').onclick = () => showStl(v3.index - 1);
   $('#v3Next').onclick = () => showStl(v3.index + 1);
   $('#v3All').onclick = () => assembleAll();
@@ -1737,7 +1752,7 @@
   $('#v3Spin').classList.toggle('on', v3.spin);
   document.addEventListener('keydown', e => {
     if (v3El.hidden) return;
-    if (e.key === 'Escape') closeStl();
+    if (e.key === 'Escape') closeStlUI();
     else if (e.key === 'ArrowLeft') showStl(v3.index - 1);
     else if (e.key === 'ArrowRight') showStl(v3.index + 1);
   });
@@ -1800,23 +1815,34 @@
       lbImg.classList.add('dragging'); zoomClamp(); zoomApply(false);
     }
   });
+  let dragged = false;
   const ptrEnd = e => {
+    if (drag) dragged = drag.moved;
     pts.delete(e.pointerId); lbImg.classList.remove('dragging');
     if (pts.size < 2) pinch = null;
     if (!pts.size) drag = null;
   };
   lbImg.addEventListener('pointerup', ptrEnd);
+  // Bấm vào phần viền tối quanh ảnh (ngoài hình) thì đóng ảnh.
+  lbImg.addEventListener('click', e => {
+    if (dragged) { dragged = false; return; }
+    const r = lbImg.getBoundingClientRect(), iw = lbImg.naturalWidth, ih = lbImg.naturalHeight;
+    if (!iw || !ih) return;
+    const k = Math.min(r.width / iw, r.height / ih), cw = iw * k, ch = ih * k;
+    const x0 = r.left + (r.width - cw) / 2, y0 = r.top + (r.height - ch) / 2;
+    if (e.clientX < x0 || e.clientX > x0 + cw || e.clientY < y0 || e.clientY > y0 + ch) closeLightboxUI();
+  });
   lbImg.addEventListener('pointercancel', ptrEnd);
   window.addEventListener('resize', () => { if (!lbEl.hidden) zoomReset(false); });
 
-  $('#lbClose').onclick = closeLightbox;
+  $('#lbClose').onclick = closeLightboxUI;
   $('#lbPrev').onclick = () => show(lb.index - 1);
   $('#lbNext').onclick = () => show(lb.index + 1);
   $('#lbGo').onclick = () => { const f = lb.folder; closeLightbox(); if (f) go([...state.path, f.id]); };
-  lbEl.addEventListener('click', e => { if (e.target.classList.contains('lb-stage')) closeLightbox(); });
+  lbEl.addEventListener('click', e => { if (e.target.classList.contains('lb-stage')) closeLightboxUI(); });
   document.addEventListener('keydown', e => {
     if (lbEl.hidden) return;
-    if (e.key === 'Escape') closeLightbox();
+    if (e.key === 'Escape') closeLightboxUI();
     else if (e.key === 'ArrowLeft') show(lb.index - 1);
     else if (e.key === 'ArrowRight') show(lb.index + 1);
     else if (e.key === '+' || e.key === '=') zoomCenter(1.5);
