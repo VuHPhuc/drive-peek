@@ -1901,6 +1901,18 @@
   $('#clearCacheBtn').onclick = () => { clearCache(); $('#clearCacheBtn').textContent = 'Đã xoá ✓'; };
   $('#signOutBtn').onclick = () => { dlg.close(); signOut(); };
   $('#settingsBtn').onclick = openSettings;
+  // Ẩn (làm mờ) ảnh xem trước của thư mục/ảnh trong lưới; nhớ trên máy này.
+  const EYE = '<svg viewBox="0 0 24 24"><path d="M12 5C6.5 5 2.7 9.2 1.5 12c1.2 2.8 5 7 10.5 7s9.3-4.2 10.5-7C21.3 9.2 17.5 5 12 5zm0 11.5a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9zm0-2.3a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4z"/></svg>';
+  const EYE_OFF = '<svg viewBox="0 0 24 24"><path d="M2.3 3.7 3.7 2.3l18 18-1.4 1.4-3.4-3.4A11.6 11.6 0 0 1 12 19C6.5 19 2.7 14.8 1.5 12a13 13 0 0 1 4.2-5.1L2.3 3.7zm5.8 5.8a4.5 4.5 0 0 0 6.4 6.4l-1.6-1.6a2.2 2.2 0 0 1-3.2-3.2L8.1 9.5zM12 5c5.5 0 9.3 4.2 10.5 7a13 13 0 0 1-3 4.1l-3.1-3.1a4.5 4.5 0 0 0-5.4-5.4L8.6 5.5A11 11 0 0 1 12 5z"/></svg>';
+  function applyHidePrev(on) {
+    document.body.classList.toggle('hide-prev', on);
+    const b = $('#hidePrevBtn');
+    b.classList.toggle('on', on);
+    b.innerHTML = on ? EYE_OFF : EYE;
+    b.title = on ? 'Đang ẩn ảnh xem trước — bấm để hiện lại' : 'Ẩn ảnh xem trước (làm mờ ảnh trong các ô)';
+  }
+  applyHidePrev(!!store.get('dp_hideprev', false));
+  $('#hidePrevBtn').onclick = () => { const on = !document.body.classList.contains('hide-prev'); store.set('dp_hideprev', on); applyHidePrev(on); };
   $('#authBtn').onclick = () => { if (signedIn()) go(['root']); else signIn(); };
   function updateAuthUi() {
     $('#settingsBtn').classList.toggle('attention', !getKey() && !signedIn());
