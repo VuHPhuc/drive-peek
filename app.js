@@ -744,7 +744,7 @@
   // Ô trên cùng: dán link thì mở thư mục, gõ chữ thường thì tìm theo tên.
   function openLink(text) {
     text = (text || '').trim();
-    if (/^[a-z]:[\\/]/i.test(text)) { flash('Trình duyệt không mở thẳng đường dẫn được — về trang chủ, bấm “Thêm thư mục trên máy” rồi chọn thư mục đó.'); return; }
+    if (/^[a-z]:[\\/]/i.test(text)) { flash('Trình duyệt không mở thẳng đường dẫn được — về trang chủ, bấm “Chọn thư mục” ở khung Trên máy này.'); return; }
     const p = parseLink(text);
     // Chỉ coi là link/ID khi là URL hoặc chuỗi ID dài kiểu Drive (≥ 25 ký tự).
     if (!p || !(/^https?:/i.test(text) || /^[\w-]{25,}$/.test(text))) {
@@ -770,7 +770,7 @@
     closeLightbox(); closeStl(); closeTagMenu();
     if (h.startsWith('find/')) return renderSearch(decodeURIComponent(h.slice(5)));
     if (h.startsWith('findin/')) { const [, at, q] = h.split('/'); if (Local.is(at) && q) return renderSearch(decodeURIComponent(q), at); }
-    if (h === 'tagged') return renderTagged();
+    if (h === 'tagged' || h.startsWith('tagged/')) return renderTagged(h.slice(7));
     const ids = h.split('/').filter(isId);
     if (!ids.length) return renderHome();
     renderFolder(ids);
@@ -798,20 +798,33 @@
       el('button', { class: 'primary-btn', onclick: signIn }, 'Đăng nhập Google'));
   }
   const ICON_CUBE = '<svg viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5zm0 2.3 6.5 3.6L12 11.5 5.5 7.9 12 4.3zM5 9.6l6 3.3v6.6l-6-3.3V9.6zm8 9.9v-6.6l6-3.3v6.6l-6 3.3z"/></svg>';
+  const ICON_PEOPLE = '<svg viewBox="0 0 24 24"><path d="M16 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm-8 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0 2c-2.3 0-7 1.2-7 3.5V19h14v-2.5C15 14.2 10.3 13 8 13zm8 0c-.3 0-.6 0-1 .1 1.2.8 2 2 2 3.4V19h6v-2.5c0-2.3-4.7-3.5-7-3.5z"/></svg>';
+  const ICON_PLUS = '<svg viewBox="0 0 24 24"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>';
   const ICON_TAG ='<svg viewBox="0 0 24 24"><path d="M12 17.3l6.2 3.7-1.6-7 5.4-4.7-7.1-.6L12 2 9.1 8.7 2 9.3l5.4 4.7-1.6 7z"/></svg>';
   const ICON_DISK = '<svg viewBox="0 0 24 24"><path d="M6 3h12l3 10v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6L6 3zm1.5 2-2.1 7h13.2l-2.1-7h-9zM17 15.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"/></svg>';
-  function homeTiles() {
-    const nTag = Object.keys(tagsAll()).length;
-    const tiles = [];
-    if (auth.token) tiles.push(
-      el('a', { href: '#/root', class: 'tile', html: ICON_FOLDER }, el('b', {}, 'Drive của tôi'), el('small', {}, auth.email || 'Thư mục của bạn')),
-      el('a', { href: '#/shared', class: 'tile', html: '<svg viewBox="0 0 24 24"><path d="M16 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm-8 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0 2c-2.3 0-7 1.2-7 3.5V19h14v-2.5C15 14.2 10.3 13 8 13zm8 0c-.3 0-.6 0-1 .1 1.2.8 2 2 2 3.4V19h6v-2.5c0-2.3-4.7-3.5-7-3.5z"/></svg>' }, el('b', {}, 'Được chia sẻ với tôi'), el('small', {}, 'Thư mục người khác chia sẻ')));
-    if (nTag) tiles.push(el('a', { href: '#/tagged', class: 'tile', html: ICON_TAG }, el('b', {}, `Đã gắn nhãn (${nTag})`), el('small', {}, 'Yêu thích · Muốn in · Đã in')));
-    for (const r of Local.roots()) tiles.push(el('a', { href: '#/' + r.id, class: 'tile', html: ICON_DISK }, el('b', {}, r.name), el('small', {}, 'Thư mục trên máy'),
-      el('button', { type: 'button', class: 'tile-x', title: 'Bỏ khỏi danh sách (không xoá file trên máy)', 'aria-label': `Bỏ ${r.name} khỏi danh sách`,
-        onclick: async e => { e.preventDefault(); e.stopPropagation(); await Local.remove(r.id); resetData(); renderHome(); } }, '✕')));
-    tiles.push(el('button', { type: 'button', class: 'tile', html: ICON_DISK, onclick: addLocal }, el('b', {}, '+ Thêm thư mục trên máy'), el('small', {}, Local.supported ? 'Xem file trong ổ đĩa, không cần Drive' : 'Cần Chrome hoặc Edge trên máy tính')));
-    return el('div', { class: 'tiles' }, tiles);
+  // Trang chủ: mỗi khung là một việc, dòng chữ nhỏ nói khung đó dùng để làm gì.
+  const panel = (title, hint, ...rows) => el('section', { class: 'panel' }, el('h2', {}, title), el('p', {}, hint), rows.flat());
+  const row = (icon, text, note, attrs) => el(attrs.href ? 'a' : 'button', { class: 'row', type: attrs.href ? null : 'button', html: icon, ...attrs },
+    el('span', { title: text }, text), note === '' ? null : el('small', {}, note));
+  function drivePanel() {
+    if (signedIn()) return panel('Google Drive', auth.email || 'Đã đăng nhập',
+      row(ICON_FOLDER, 'Drive của tôi', '', { href: '#/root' }),
+      row(ICON_PEOPLE, 'Được chia sẻ với tôi', '', { href: '#/shared' }));
+    return panel('Google Drive', auth.token ? 'Phiên đăng nhập đã hết hạn, đăng nhập lại để xem tiếp.' : 'Đăng nhập để xem Drive của bạn (chỉ quyền đọc), hoặc dán link thư mục chia sẻ vào ô trên cùng.',
+      row(ICON_PEOPLE, 'Đăng nhập Google', '', { class: 'row main', onclick: signIn }),
+      getKey() ? null : row(ICON_FILE, 'Nhập API key', 'xem link không cần đăng nhập', { onclick: openSettings }));
+  }
+  function localPanel() {
+    const rows = Local.roots().map(r => el('div', { class: 'rowwrap' }, row(ICON_DISK, r.name, '', { href: '#/' + r.id }),
+      el('button', { type: 'button', class: 'row-x', title: 'Bỏ khỏi danh sách (không xoá file trên máy)', 'aria-label': `Bỏ ${r.name} khỏi danh sách`,
+        onclick: async () => { await Local.remove(r.id); resetData(); renderHome(); } }, '✕')));
+    return panel('Trên máy này', Local.supported ? 'Xem ảnh và STL ngay trong ổ đĩa, không cần đưa lên Drive.' : 'Cần mở trang bằng Chrome hoặc Edge trên máy tính.',
+      rows, row(ICON_PLUS, rows.length ? 'Thêm thư mục khác' : 'Chọn thư mục', '', { class: 'row main', onclick: addLocal }));
+  }
+  function tagPanel() {
+    const all = Object.values(tagsAll());
+    return panel('Nhãn', all.length ? 'Các thư mục bạn đã đánh dấu.' : 'Bấm ngôi sao trên ô thư mục để đánh dấu, rồi xem lại ở đây.',
+      Object.entries(TAGS).map(([k, label]) => row('', label, all.filter(v => v.t.includes(k)).length, { href: '#/tagged/' + k })));
   }
   async function addLocal() {
     if (!Local.supported) { flash('Trình duyệt này không cho trang web đọc thư mục trên máy. Mở trang bằng Chrome hoặc Edge trên máy tính.'); return; }
@@ -827,27 +840,19 @@
 
   function renderHome() {
     abortView();
+    state.view = { ctrl: new AbortController(), ids: [] }; state.path = []; state.items = [];
+    $('#tagFilter').value = ''; $('#linkInput').value = '';
     $('#toolbar').hidden = true;
     document.title = 'Drive Peek';
-    const form = el('form', { class: 'linkbox', onsubmit: e => { e.preventDefault(); openLink(form.querySelector('input').value); } },
-      el('input', { placeholder: 'https://drive.google.com/drive/folders/…', spellcheck: 'false', 'aria-label': 'Link thư mục' }),
-      el('button', { type: 'submit' }, 'Mở'));
     const recent = store.get('dp_recent', []);
-    main.replaceChildren(el('div', { class: 'hero' },
-      el('h1', {}, 'Nhìn trước bên trong thư mục Drive'),
-      el('p', {}, 'Dán link thư mục được chia sẻ. Mỗi thư mục con hiện luôn ảnh bên trong — biết ngay folder figure nào là gì mà không cần mở từng cái.'),
-      homeTiles(),
-      form,
-      signedIn() ? null : loginNotice(auth.token ? [el('b', {}, 'Phiên đăng nhập đã hết hạn. '), 'Đăng nhập lại để tiếp tục xem Drive của bạn.'] : null),
-      getKey() || signedIn() ? null : keyNotice(),
-      recent.length ? el('div', { class: 'recent' }, el('h3', {}, 'Mở gần đây'),
-        recent.map(r => el('a', { href: '#/' + r.id, html: ICON_FOLDER },
-          el('span', {}, r.name || r.id), el('small', {}, new Date(r.at).toLocaleDateString('vi-VN'))))) : null,
-      el('div', { class: 'features' },
-        el('div', {}, el('b', {}, 'Ảnh trong từng thư mục'), 'Tự dò ảnh sâu tới 3 tầng con (ưu tiên folder Preview/Render).'),
-        el('div', {}, el('b', {}, 'Xem STL dạng 3D'), 'Folder không có ảnh thì vẽ luôn mô hình STL làm ảnh đại diện. Bấm vào để xoay, zoom, ghép các phần.'),
-        el('div', {}, el('b', {}, 'Tìm và gắn nhãn'), 'Gõ tên vào ô trên cùng để tìm. Gắn ★ / Muốn in / Đã in cho từng folder.'))));
-    setTimeout(() => form.querySelector('input').focus(), 0);
+    const canRead = signedIn() || (getKey() && !auth.token);
+    const out = [el('div', { class: 'panels' }, drivePanel(), localPanel(), tagPanel())];
+    if (recent.length) out.push(el('div', { class: 'section-title' }, 'Mở gần đây'),
+      canRead ? el('div', { class: 'grid' }, recent.map(r => folderCard({ id: r.id, name: r.name || r.id, mimeType: FOLDER })))
+        : el('div', { class: 'recent' }, recent.map(r => el('a', { href: '#/' + r.id, html: ICON_FOLDER },
+          el('span', {}, r.name || r.id), el('small', {}, new Date(r.at).toLocaleDateString('vi-VN'))))));
+    main.replaceChildren(...out);
+    watchCards();
   }
 
   function abortView() {
@@ -974,9 +979,10 @@
     return { list: out, more: level.length > 0 };
   }
 
-  function renderTagged() {
+  function renderTagged(tag = '') {
     startFlatView('Đã gắn nhãn', 'https://drive.google.com/drive/my-drive');
     state.items = Object.entries(tagsAll()).map(([id, v]) => ({ id, name: v.n || id, mimeType: FOLDER, modifiedTime: new Date(v.at || 0).toISOString() }));
+    if (tag in TAGS) $('#tagFilter').value = tag;
     renderGrid();
   }
 
@@ -1057,7 +1063,7 @@
   function tagsChanged() {
     document.querySelectorAll('.card.folder[data-id]').forEach(c => { if (c.querySelector('.tagrow')) paintTags(c); });
     const h = location.hash.replace(/^#\/?/, '');
-    if (h === '' || h === 'tagged') route();
+    if (h === '' || h.startsWith('tagged')) route();
     else if ($('#tagFilter').value && state.items.length) renderGrid();
   }
   async function enableTagSync() {
@@ -1168,7 +1174,10 @@
     if (others.length) out.push(el('div', { class: 'section-title' }, `Tệp (${others.length})`), el('div', { class: 'grid' }, others.map(fileCard)));
     if (!out.length) out.push(el('div', { class: 'state' }, q || tf ? 'Không có mục nào khớp bộ lọc.' : (state.path.length ? 'Thư mục trống.' : 'Không có kết quả.')));
     main.replaceChildren(...out);
-
+    watchCards();
+  }
+  // Ô nào sắp hiện ra màn hình mới dò ảnh / vẽ STL.
+  function watchCards() {
     if (io) io.disconnect();
     io = new IntersectionObserver(entries => {
       for (const en of entries) if (en.isIntersecting) {

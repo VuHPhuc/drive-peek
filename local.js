@@ -49,7 +49,7 @@ window.LocalFS = (() => {
   const makeId = (rootId, parts) => parts.length ? `${rootId}-${enc(parts.join('/'))}` : rootId;
   function rootOf(id) {
     const r = roots.find(x => x.id === parse(id).rootId);
-    if (!r) throw fail('locgone', 'Thư mục này chưa được thêm trên trình duyệt này. Về trang chủ, bấm “Thêm thư mục trên máy”.');
+    if (!r) throw fail('locgone', 'Thư mục này chưa được thêm trên trình duyệt này. Về trang chủ, chọn lại ở khung Trên máy này.');
     return r;
   }
   function name(id) {

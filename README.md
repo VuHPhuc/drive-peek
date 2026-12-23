@@ -13,7 +13,7 @@ Xem thư mục Google Drive được chia sẻ giống Drive, nhưng **mỗi th�
 - Kết quả dò ảnh được nhớ 24 giờ trong trình duyệt.
 
 ## Xem thư mục trên máy (không cần Drive)
-Trang chủ → **+ Thêm thư mục trên máy** → chọn thư mục. Xem ảnh, STL 3D, ghép phần, tìm và gắn nhãn như thư mục Drive; không cần API key hay đăng nhập.
+Trang chủ → khung **Trên máy này** → **Chọn thư mục**. Xem ảnh, STL 3D, ghép phần, tìm và gắn nhãn như thư mục Drive; không cần API key hay đăng nhập.
 
 - Cần Chrome hoặc Edge trên máy tính. Trang chỉ xin quyền **đọc**; file không được tải lên đâu cả.
 - Danh sách thư mục nhớ trong trình duyệt. Mở lại trang có thể phải bấm **Cho phép đọc**.

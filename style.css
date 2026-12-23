@@ -182,19 +182,13 @@ body.hide-prev .thumb .fileicon img { filter: none; transform: none; }
 .fileicon .extbig { position: absolute; bottom: 10px; font-weight: 700; font-size: 13px; color: var(--muted); letter-spacing: .05em; }
 
 /* home / states */
-.hero { max-width: 720px; margin: 7vh auto 0; text-align: center; padding: 0 8px; }
-.hero h1 { font-size: 32px; font-weight: 500; margin: 0 0 8px; }
-.hero p { color: var(--muted); font-size: 16px; margin: 0 0 22px; }
-.hero .linkbox { margin: 0 auto; max-width: none; background: var(--surface); border-color: var(--line); padding-top: 6px; padding-bottom: 6px; }
-.hero .linkbox input { font-size: 16px; }
 .notice {
   margin: 18px auto 0; max-width: 720px; padding: 14px 16px; border-radius: 12px;
   background: var(--accent-soft); text-align: left; display: flex; gap: 12px; align-items: center;
 }
 .notice.error { background: transparent; border: 1px solid var(--danger); color: var(--text); }
 .notice .grow { flex: 1; }
-.recent { max-width: 720px; margin: 28px auto 0; text-align: left; }
-.recent h3 { font-size: 14px; color: var(--muted); font-weight: 500; margin: 0 4px 8px; }
+.recent { max-width: 720px; }
 .recent a {
   display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px;
   color: var(--text); text-decoration: none;
@@ -203,9 +197,6 @@ body.hide-prev .thumb .fileicon img { filter: none; transform: none; }
 .recent a svg { width: 20px; height: 20px; color: var(--folder); flex: none; }
 .recent a span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recent a small { color: var(--muted); }
-.features { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: 34px; text-align: left; }
-.features div { background: var(--card); border-radius: 12px; padding: 14px; color: var(--muted); }
-.features b { display: block; color: var(--text); margin-bottom: 4px; }
 .state { text-align: center; color: var(--muted); padding: 60px 16px; }
 .state.error { color: var(--danger); }
 .skeleton { background: var(--card); border-radius: var(--radius); height: 230px; position: relative; overflow: hidden; }
@@ -290,7 +281,6 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
   .lb-stage { --pad: 8px; }
   #lbZoomOut, #lbZoomIn { display: none; }
   .lb-nav { display: none; }
-  .hero h1 { font-size: 25px; }
 }
 
 /* sign-in */
@@ -300,20 +290,26 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 }
 .auth-btn:hover { background: var(--card-hover); }
 .dlg label small { font-weight: 400; color: var(--muted); }
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin: 0 0 18px; }
-.tile {
-  display: grid; grid-template-columns: 40px 1fr; grid-template-rows: auto auto; column-gap: 12px; align-items: center;
-  text-align: left; background: var(--card); border-radius: 14px; padding: 14px 16px; color: var(--text); text-decoration: none;
+/* Trang chủ */
+.panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 12px; margin: 8px 0 12px; }
+.panel { background: var(--card); border-radius: 14px; padding: 14px 10px 10px; min-width: 0; }
+.panel h2 { font-size: 16px; font-weight: 600; margin: 0 8px 2px; }
+.panel p { color: var(--muted); margin: 0 8px 8px; }
+.row {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 8px; border: 0; border-radius: 10px;
+  background: none; color: var(--text); text-align: left; text-decoration: none; cursor: pointer;
 }
-.tile:hover { background: var(--card-hover); }
-button.tile { border: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
-.tile { position: relative; }
-.tile-x { position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; border: 0; border-radius: 50%; background: none; color: var(--muted); cursor: pointer; }
-.tile-x:hover { background: var(--line); color: var(--text); }
+.row:hover { background: var(--card-hover); }
+.row svg { width: 22px; height: 22px; flex: none; color: var(--accent); }
+.row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row small { color: var(--muted); flex: none; }
+.row.main { color: var(--accent); font-weight: 600; }
+.rowwrap { display: flex; align-items: center; }
+.rowwrap .row { flex: 1; width: auto; min-width: 0; }
+.row-x { width: 32px; height: 32px; flex: none; border: 0; border-radius: 50%; background: none; color: var(--muted); cursor: pointer; }
+.row-x:hover { background: var(--line); color: var(--text); }
 /* Mục trên máy không có link Drive */
 .ext-link:not([href]), #openInDrive:not([href]), #lbOpen:not([href]), #v3Open:not([href]) { display: none; }
-.tile svg { grid-row: span 2; width: 34px; height: 34px; color: var(--accent); }
-.tile small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 640px) { .auth-btn { padding: 0 10px; font-size: 13px; } }
 
 /* ---------- STL 3D ---------- */
@@ -414,4 +410,12 @@ button.tile { border: 0; font: inherit; color: inherit; text-align: left; cursor
   .lightbox.v3d { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr) auto minmax(0, 36vh);
     grid-template-areas: "top" "stage" "status" "side"; }
   .v3-strip { border-left: 0; border-top: 1px solid rgba(255,255,255,.08); padding: 6px 10px 12px; }
+}
+
+/* Điện thoại: ô tìm xuống dòng riêng để không đẩy mất nút ẩn ảnh và cài đặt. */
+@media (max-width: 640px) {
+  .topbar { position: static; flex-wrap: wrap; gap: 8px; }
+  .toolbar { top: 0; }
+  .topbar .linkbox { order: 1; flex: 1 0 100%; }
+  .topbar .auth-btn { margin-left: auto; }
 }
