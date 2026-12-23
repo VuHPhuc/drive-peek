@@ -306,6 +306,12 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
   text-align: left; background: var(--card); border-radius: 14px; padding: 14px 16px; color: var(--text); text-decoration: none;
 }
 .tile:hover { background: var(--card-hover); }
+button.tile { border: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.tile { position: relative; }
+.tile-x { position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; border: 0; border-radius: 50%; background: none; color: var(--muted); cursor: pointer; }
+.tile-x:hover { background: var(--line); color: var(--text); }
+/* Mục trên máy không có link Drive */
+.ext-link:not([href]), #openInDrive:not([href]), #lbOpen:not([href]), #v3Open:not([href]) { display: none; }
 .tile svg { grid-row: span 2; width: 34px; height: 34px; color: var(--accent); }
 .tile small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 640px) { .auth-btn { padding: 0 10px; font-size: 13px; } }

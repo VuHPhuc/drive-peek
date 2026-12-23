@@ -110,9 +110,12 @@
   const getClientId = () => store.get('dp_client', '') || (window.GOOGLE_CLIENT_ID || '');
   const SPECIAL = { root: 'Drive của tôi', shared: 'Được chia sẻ với tôi' };
   const isId = x => /^[\w-]{10,}$/.test(x) || x in SPECIAL;
-  const driveFolderUrl = id => id === 'root' ? 'https://drive.google.com/drive/my-drive'
+  const Local = window.LocalFS; // thư mục trên máy (local.js)
+  // Mục trên máy không có link Drive: trả về null, nút “Mở trên Drive” tự ẩn.
+  const driveFolderUrl = id => Local.is(id) ? null : id === 'root' ? 'https://drive.google.com/drive/my-drive'
     : id === 'shared' ? 'https://drive.google.com/drive/shared-with-me' : `https://drive.google.com/drive/folders/${id}`;
-  const driveFileUrl = id => `https://drive.google.com/file/d/${id}/view`;
+  const driveFileUrl = id => Local.is(id) ? null : `https://drive.google.com/file/d/${id}/view`;
+  const setHref = (a, url) => { if (url) a.href = url; else a.removeAttribute('href'); };
   const isVisual = f => (f.mimeType || '').startsWith('image/') || (f.hasThumbnail && (f.mimeType || '').startsWith('video/'));
   const extOf = name => { const m = /\.([a-z0-9]{1,6})$/i.exec(name || ''); return m ? m[1].toUpperCase() : 'KHÁC'; };
   const isStl = f => /\.stl$/i.test(f.name || '') && (f.mimeType || '') !== FOLDER;
@@ -126,6 +129,7 @@
 
   function errText(e) {
     if (!e) return 'Lỗi không rõ';
+    if (String(e.code).startsWith('loc')) return e.message;
     if (e.code === 'nokey') return 'Chưa có Google API key hoặc chưa đăng nhập Google. Bấm ⚙ để cài đặt.';
     if (e.code === 401 || e.code === 'expired') return 'Phiên đăng nhập Google vừa hết hạn — bấm vào bất kỳ đâu trên trang để tự gia hạn.';
     const m = (e.message || '') + ' ' + e.reason;
@@ -299,6 +303,7 @@
   // đoạn tải song song (Range), nhanh hơn hẳn một luồng; máy chủ không hỗ trợ thì tải thường.
   const MB = 2 ** 20;
   async function download(f, opts = {}) {
+    if (Local.is(f.id)) return Local.read(f.id);
     const size = +f.size || 0;
     if (size > 6 * MB) {
       try { return await downloadParts(f, size, opts); }
@@ -443,6 +448,12 @@
 
   function listChildren(id, opts = {}) {
     if (listCache.has(id)) return listCache.get(id);
+    if (Local.is(id)) {
+      const p = Local.list(id);
+      listCache.set(id, p);
+      p.catch(() => { if (listCache.get(id) === p) listCache.delete(id); });
+      return p;
+    }
     if (opts.batch && !(id in SPECIAL)) {
       const p = batchedList(id, opts.signal);
       listCache.set(id, p);
@@ -470,6 +481,7 @@
 
   function getMeta(id) {
     if (metaCache.has(id)) return metaCache.get(id);
+    if (Local.is(id)) return Promise.resolve({ id, name: Local.name(id), special: true });
     const p = id in SPECIAL ? Promise.resolve({ id, name: SPECIAL[id], special: true })
       : api('/' + id, { fields: 'id,name,mimeType,resourceKey' });
     metaCache.set(id, p);
@@ -573,14 +585,15 @@
 
   async function preview(id, opts) {
     if (pvMem.has(id)) return pvMem.get(id);
-    const c = cacheGet(id);
+    const local = Local.is(id); // đọc từ ổ đĩa đã nhanh, không cần nhớ 24 giờ (tải lại trang là thấy file mới)
+    const c = local ? null : cacheGet(id);
     if (c) { pvMem.set(id, c); return c; }
     const r = await findImages(id, PREVIEW, opts);
     const v = {
       images: r.images.slice(0, 4), count: r.images.length, more: r.truncated, exts: r.exts,
       folders: r.folders, files: r.files, stats: r.stats, stl: pickStl(r.stls),
     };
-    pvMem.set(id, v); cacheSet(id, v);
+    pvMem.set(id, v); if (!local) cacheSet(id, v);
     return v;
   }
 
@@ -664,7 +677,7 @@
           if (hit && hit.byteLength) { diskTouch(k); return hit; }
         }
         const buf = await download(f, { signal: j.ctrl.signal, onProgress: (g, t) => { j.got = g; j.total = t; j.listeners.forEach(fn => fn(g, t)); } });
-        diskPut(k, buf);
+        if (!Local.is(f.id)) diskPut(k, buf); // file trên máy thì không chép thêm một bản vào bộ nhớ trình duyệt
         return buf;
       })();
       j.p.then(buf => memPut(k, buf), () => {}).finally(() => { if (inflight.get(k) === j) inflight.delete(k); });
@@ -694,8 +707,17 @@
     out.push(`https://drive.google.com/thumbnail?id=${f.id}&sz=w${size}`);
     return out;
   }
+  // Ảnh trên máy: chỉ đọc và thu nhỏ khi sắp hiện ra màn hình.
+  const localImg = new WeakMap();
+  const localIo = new IntersectionObserver(entries => {
+    for (const en of entries) if (en.isIntersecting) {
+      const img = en.target; localIo.unobserve(img);
+      Local.url(localImg.get(img), true).then(u => { img.src = u; }, () => img.classList.add('broken'));
+    }
+  }, { rootMargin: '600px' });
   function makeImg(f, size, cls) {
     const img = el('img', { alt: f.name || '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer', class: cls });
+    if (Local.is(f.id)) { localImg.set(img, f.id); localIo.observe(img); return img; }
     const srcs = thumbSrcs(f, size); let i = 0;
     img.addEventListener('error', () => { if (++i < srcs.length) img.src = srcs[i]; else img.classList.add('broken'); });
     img.src = srcs[0];
@@ -722,12 +744,14 @@
   // Ô trên cùng: dán link thì mở thư mục, gõ chữ thường thì tìm theo tên.
   function openLink(text) {
     text = (text || '').trim();
+    if (/^[a-z]:[\\/]/i.test(text)) { flash('Trình duyệt không mở thẳng đường dẫn được — về trang chủ, bấm “Thêm thư mục trên máy” rồi chọn thư mục đó.'); return; }
     const p = parseLink(text);
     // Chỉ coi là link/ID khi là URL hoặc chuỗi ID dài kiểu Drive (≥ 25 ký tự).
     if (!p || !(/^https?:/i.test(text) || /^[\w-]{25,}$/.test(text))) {
       if (text.length < 2) { flash('Dán link thư mục Google Drive, hoặc gõ ít nhất 2 ký tự để tìm.'); return; }
       $('#linkInput').value = '';
-      location.hash = '#/find/' + encodeURIComponent(text);
+      const at = localScope();
+      location.hash = (at ? `#/findin/${at}/` : '#/find/') + encodeURIComponent(text);
       return;
     }
     if (p.rk) addRk(p.id, p.rk, true);
@@ -735,10 +759,17 @@
     go([p.id]);
   }
 
+  // Đang đứng trong thư mục trên máy (hoặc trang tìm trong đó) thì ô tìm kiếm chỉ tìm ở đó.
+  function localScope() {
+    const p = location.hash.replace(/^#\/?/, '').split('/');
+    const id = p[0] === 'findin' ? p[1] : p[p.length - 1];
+    return Local.is(id) ? id : null;
+  }
   function route() {
     const h = location.hash.replace(/^#\/?/, '');
     closeLightbox(); closeStl(); closeTagMenu();
     if (h.startsWith('find/')) return renderSearch(decodeURIComponent(h.slice(5)));
+    if (h.startsWith('findin/')) { const [, at, q] = h.split('/'); if (Local.is(at) && q) return renderSearch(decodeURIComponent(q), at); }
     if (h === 'tagged') return renderTagged();
     const ids = h.split('/').filter(isId);
     if (!ids.length) return renderHome();
@@ -768,6 +799,7 @@
   }
   const ICON_CUBE = '<svg viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5zm0 2.3 6.5 3.6L12 11.5 5.5 7.9 12 4.3zM5 9.6l6 3.3v6.6l-6-3.3V9.6zm8 9.9v-6.6l6-3.3v6.6l-6 3.3z"/></svg>';
   const ICON_TAG ='<svg viewBox="0 0 24 24"><path d="M12 17.3l6.2 3.7-1.6-7 5.4-4.7-7.1-.6L12 2 9.1 8.7 2 9.3l5.4 4.7-1.6 7z"/></svg>';
+  const ICON_DISK = '<svg viewBox="0 0 24 24"><path d="M6 3h12l3 10v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6L6 3zm1.5 2-2.1 7h13.2l-2.1-7h-9zM17 15.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"/></svg>';
   function homeTiles() {
     const nTag = Object.keys(tagsAll()).length;
     const tiles = [];
@@ -775,7 +807,22 @@
       el('a', { href: '#/root', class: 'tile', html: ICON_FOLDER }, el('b', {}, 'Drive của tôi'), el('small', {}, auth.email || 'Thư mục của bạn')),
       el('a', { href: '#/shared', class: 'tile', html: '<svg viewBox="0 0 24 24"><path d="M16 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm-8 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0 2c-2.3 0-7 1.2-7 3.5V19h14v-2.5C15 14.2 10.3 13 8 13zm8 0c-.3 0-.6 0-1 .1 1.2.8 2 2 2 3.4V19h6v-2.5c0-2.3-4.7-3.5-7-3.5z"/></svg>' }, el('b', {}, 'Được chia sẻ với tôi'), el('small', {}, 'Thư mục người khác chia sẻ')));
     if (nTag) tiles.push(el('a', { href: '#/tagged', class: 'tile', html: ICON_TAG }, el('b', {}, `Đã gắn nhãn (${nTag})`), el('small', {}, 'Yêu thích · Muốn in · Đã in')));
-    return tiles.length ? el('div', { class: 'tiles' }, tiles) : null;
+    for (const r of Local.roots()) tiles.push(el('a', { href: '#/' + r.id, class: 'tile', html: ICON_DISK }, el('b', {}, r.name), el('small', {}, 'Thư mục trên máy'),
+      el('button', { type: 'button', class: 'tile-x', title: 'Bỏ khỏi danh sách (không xoá file trên máy)', 'aria-label': `Bỏ ${r.name} khỏi danh sách`,
+        onclick: async e => { e.preventDefault(); e.stopPropagation(); await Local.remove(r.id); resetData(); renderHome(); } }, '✕')));
+    tiles.push(el('button', { type: 'button', class: 'tile', html: ICON_DISK, onclick: addLocal }, el('b', {}, '+ Thêm thư mục trên máy'), el('small', {}, Local.supported ? 'Xem file trong ổ đĩa, không cần Drive' : 'Cần Chrome hoặc Edge trên máy tính')));
+    return el('div', { class: 'tiles' }, tiles);
+  }
+  async function addLocal() {
+    if (!Local.supported) { flash('Trình duyệt này không cho trang web đọc thư mục trên máy. Mở trang bằng Chrome hoặc Edge trên máy tính.'); return; }
+    try { const r = await Local.pick(); if (r) go([r.id]); } catch (e) { flash(errText(e)); }
+  }
+  function grantNotice(id) {
+    return el('div', { class: 'notice' },
+      el('div', { class: 'grow' }, el('b', {}, 'Cho phép đọc thư mục trên máy. '), 'Trình duyệt hỏi lại sau khi đóng trang; chọn “Cho phép mỗi lần truy cập” để khỏi bị hỏi nữa.'),
+      el('button', { class: 'primary-btn', onclick: async () => {
+        try { if (await Local.grant(id)) { resetData(); route(); } } catch (e) { flash(errText(e)); }
+      } }, 'Cho phép đọc'));
   }
 
   function renderHome() {
@@ -816,12 +863,13 @@
     const id = ids[ids.length - 1];
     $('#filterInput').value = ''; $('#tagFilter').value = '';
     $('#toolbar').hidden = false;
-    $('#openInDrive').href = driveFolderUrl(id);
+    setHref($('#openInDrive'), driveFolderUrl(id));
     renderCrumbs(ids, view);
     window.scrollTo(0, 0);
 
+    const local = Local.is(id);
     if (id in SPECIAL && !signedIn()) { main.replaceChildren(loginNotice()); return; }
-    if (!getKey() && !signedIn()) { main.replaceChildren(loginNotice(), keyNotice()); return; }
+    if (!local && !getKey() && !signedIn()) { main.replaceChildren(loginNotice(), keyNotice()); return; }
     const metaP = getMeta(id).catch(e => e);
     main.replaceChildren(el('div', { class: 'grid', style: 'margin-top:8px' },
       Array.from({ length: 12 }, () => el('div', { class: 'skeleton' }, el('div', { class: 'shimmer' })))));
@@ -833,7 +881,7 @@
         if (state.view !== view) return;
         // Request cũ (từ phần dò ảnh) bị huỷ khi chuyển trang — gọi lại.
         if (isAbort(e) && attempt < 2) { listCache.delete(id); continue; }
-        showFolderError(e);
+        showFolderError(e, id);
         return;
       }
     }
@@ -848,7 +896,8 @@
     renderGrid();
   }
 
-  function showFolderError(e) {
+  function showFolderError(e, id) {
+    if (e.code === 'locperm') { main.replaceChildren(grantNotice(id)); return; }
     const authProblem = e.code === 401 || e.code === 'expired' || (e.code === 404 && !signedIn());
     main.replaceChildren(...[el('div', { class: 'state error' }, errText(e)),
       authProblem ? loginNotice() : null,
@@ -862,7 +911,7 @@
     state.view = view; state.path = []; state.filter = '';
     $('#filterInput').value = ''; $('#tagFilter').value = '';
     $('#toolbar').hidden = false;
-    $('#openInDrive').href = driveHref;
+    setHref($('#openInDrive'), driveHref);
     $('#crumbs').replaceChildren(el('a', { href: '#/' }, 'Trang chủ'), el('span', { class: 'sep' }, '›'), el('span', { class: 'cur', title }, title));
     document.title = `${title} · Drive Peek`;
     window.scrollTo(0, 0);
@@ -871,26 +920,27 @@
   const skeletons = () => el('div', { class: 'grid', style: 'margin-top:8px' },
     Array.from({ length: 12 }, () => el('div', { class: 'skeleton' }, el('div', { class: 'shimmer' }))));
 
-  async function renderSearch(q) {
-    const view = startFlatView(`Tìm “${q}”`, 'https://drive.google.com/drive/search?q=' + encodeURIComponent(q));
+  async function renderSearch(q, localId = null) {
+    const view = startFlatView(`Tìm “${q}”`, localId ? null : 'https://drive.google.com/drive/search?q=' + encodeURIComponent(q));
     $('#linkInput').value = q;
-    const scopeRoot = (store.get('dp_recent', [])[0]) || null;
-    if (!auth.token && !(getKey() && scopeRoot)) {
+    const scopeRoot = localId ? { id: localId, name: Local.name(localId) } : (store.get('dp_recent', [])[0]) || null;
+    const inDrive = !localId && !!auth.token;
+    if (!localId && !inDrive && !(getKey() && scopeRoot)) {
       main.replaceChildren(el('div', { class: 'state' }, 'Đăng nhập Google để tìm trong toàn bộ Drive, hoặc mở một thư mục chia sẻ trước rồi tìm trong đó.'), loginNotice());
       return;
     }
-    const note = el('div', { class: 'section-title' }, auth.token ? 'Đang tìm trong toàn bộ Drive…' : `Đang tìm trong “${scopeRoot.name}” và các thư mục con…`);
+    const note = el('div', { class: 'section-title' }, inDrive ? 'Đang tìm trong toàn bộ Drive…' : `Đang tìm trong “${scopeRoot.name}” và các thư mục con…`);
     main.replaceChildren(note, skeletons());
     try {
-      const items = auth.token ? await searchDrive(q, view.ctrl.signal) : await crawlSearch(scopeRoot.id, q, view.ctrl.signal);
+      const items = inDrive ? await searchDrive(q, view.ctrl.signal) : await crawlSearch(scopeRoot.id, q, view.ctrl.signal);
       if (state.view !== view) return;
       state.items = items.list;
       renderGrid();
       main.prepend(el('div', { class: 'section-title' },
-        `${items.list.length}${items.more ? '+' : ''} kết quả ` + (auth.token ? 'trong toàn bộ Drive' : `trong “${scopeRoot.name}”`)));
+        `${items.list.length}${items.more ? '+' : ''} kết quả ` + (inDrive ? 'trong toàn bộ Drive' : `trong “${scopeRoot.name}”`)));
     } catch (e) {
       if (state.view !== view || isAbort(e)) return;
-      showFolderError(e);
+      showFolderError(e, localId);
     }
   }
   async function searchDrive(q, signal) {
@@ -908,9 +958,11 @@
   // Không đăng nhập (chỉ có API key): tự duyệt cây thư mục chia sẻ gần nhất để tìm.
   async function crawlSearch(rootId, q, signal) {
     const needle = fold(q); const out = []; const seen = new Set();
+    const max = Local.is(rootId) ? { depth: 30, calls: 5000 } : { depth: 8, calls: 500 }; // đọc ổ đĩa rẻ hơn gọi API
     let level = [rootId], calls = 0;
-    for (let depth = 0; level.length && depth < 8 && calls < 500 && out.length < 500; depth++) {
-      const take = level.slice(0, 500 - calls); calls += take.length;
+    for (let depth = 0; level.length && depth < max.depth && calls < max.calls && out.length < 500; depth++) {
+      if (signal.aborted) throw abortErr();
+      const take = level.slice(0, max.calls - calls); calls += take.length;
       const res = await Promise.all(take.map(id => listChildren(id, { signal, batch: depth > 0 }).catch(e => (isAbort(e) || depth === 0 ? Promise.reject(e) : []))));
       level = [];
       res.flat().forEach(f => {
@@ -975,8 +1027,11 @@
           const j = await (await gfetch(`${D}/${id}?alt=media`)).json().catch(() => ({}));
           remote = mergeTags(remote, j.tags);
         }
-        const local = tagsRaw(), merged = mergeTags(local, remote);
-        if (!sameTags(merged, local)) { store.set('dp_tags', merged); tagsChanged(); }
+        // Nhãn của thư mục trên máy chỉ có nghĩa ở máy này: giữ lại, không gửi lên Google.
+        const local = {}, own = {};
+        for (const [id, v] of Object.entries(tagsRaw())) (Local.is(id) ? own : local)[id] = v;
+        const merged = mergeTags(local, remote);
+        if (!sameTags(merged, local)) { store.set('dp_tags', { ...merged, ...own }); tagsChanged(); }
         if (!tagSync.id || !sameTags(merged, remote) || ids.length > 1) {
           const body = JSON.stringify({ v: 1, tags: merged });
           if (tagSync.id) await gfetch(`${U}/${tagSync.id}?uploadType=media`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body });
@@ -1014,7 +1069,8 @@
       flash(tagSync.state === 'ok' ? 'Đã bật đồng bộ nhãn giữa các máy ✓' : 'Chưa đồng bộ được nhãn — thử lại sau.', tagSync.state === 'ok' ? 'ok' : 'error');
     } catch (e) { flash('Chưa bật được đồng bộ: ' + e.message); }
   }
-  function syncNote() {
+  function syncNote(id) {
+    if (Local.is(id)) return el('div', { class: 'tm-note' }, 'Nhãn của thư mục trên máy chỉ lưu ở trình duyệt này.');
     if (!signedIn()) return el('div', { class: 'tm-note' }, 'Nhãn chỉ lưu trên máy này. Đăng nhập Google để dùng chung giữa các máy.');
     if (tagSync.state === 'need') return el('button', { type: 'button', class: 'tm-sync', onclick: e => { e.stopPropagation(); closeTagMenu(); enableTagSync(); } }, '☁ Bật đồng bộ nhãn giữa các máy');
     return el('div', { class: 'tm-note' }, tagSync.state === 'ok' ? '☁ Đã đồng bộ với tài khoản Google' : '☁ Đồng bộ với tài khoản Google');
@@ -1043,7 +1099,7 @@
         document.querySelectorAll(`.card.folder[data-id="${CSS.escape(id)}"]`).forEach(paintTags);
         if ($('#tagFilter').value) renderGrid();
       } }, el('span', { class: 'chk' }), label);
-    }), syncNote());
+    }), syncNote(id));
     m._card = card;
     document.body.append(m);
     const r = btn.getBoundingClientRect();
@@ -1243,12 +1299,26 @@
       el('div', { class: 'sub' }, fmtSize(f.size)));
   }
 
+  // Tệp khác trên máy: PDF, chữ, video mở được ngay trong tab mới; còn lại chỉ báo chỗ nằm.
+  const VIEWABLE = { PDF: 'application/pdf', TXT: 'text/plain;charset=utf-8', MD: 'text/plain;charset=utf-8', MP4: 'video/mp4', WEBM: 'video/webm', MP3: 'audio/mpeg' };
+  async function openLocalFile(f) {
+    const type = VIEWABLE[extOf(f.name)];
+    if (!type) { flash('Trình duyệt không mở được loại tệp này. Tệp nằm ở: ' + Local.path(f.id), 'ok'); return; }
+    try {
+      const u = URL.createObjectURL(new Blob([await Local.file(f.id)], { type }));
+      window.open(u, '_blank', 'noopener');
+      setTimeout(() => URL.revokeObjectURL(u), 10 * 60e3);
+    } catch (e) { flash(errText(e)); }
+  }
+
   function fileCard(f) {
     const icon = f.iconLink ? f.iconLink.replace(/\/\d+\//, '/128/') : '';
     const thumb = el('div', { class: 'thumb' });
     if (f.hasThumbnail && f.thumbnailLink) thumb.append(makeImg({ id: f.id, t: f.thumbnailLink, name: f.name }, 480));
     else thumb.append(el('div', { class: 'fileicon' }, icon ? el('img', { src: icon, alt: '', referrerpolicy: 'no-referrer' }) : el('span', { html: ICON_FILE }), el('span', { class: 'extbig' }, extOf(f.name))));
-    return el('a', { class: 'card file', href: driveFileUrl(f.id), target: '_blank', rel: 'noopener', style: 'text-decoration:none;color:inherit' },
+    const local = Local.is(f.id);
+    return el('a', { class: 'card file', href: driveFileUrl(f.id), target: '_blank', rel: 'noopener', tabindex: local ? '0' : null, title: local ? Local.path(f.id) : null,
+      onclick: local ? () => openLocalFile(f) : null, onkeydown: local ? e => { if (e.key === 'Enter') openLocalFile(f); } : null, style: 'text-decoration:none;color:inherit' },
       thumb,
       el('div', { class: 'meta', html: icon ? '' : ICON_FILE }, icon ? el('img', { class: 'ico', src: f.iconLink, alt: '', referrerpolicy: 'no-referrer' }) : null,
         el('span', { class: 'name', title: f.name }, f.name)),
@@ -1300,7 +1370,7 @@
     $('#lbPrev').hidden = $('#lbNext').hidden = n < 2;
     if (!n) {
       $('#lbName').textContent = lb.title || ''; $('#lbPath').textContent = ''; $('#lbCount').textContent = '';
-      $('#lbOpen').href = lb.folder ? driveFolderUrl(lb.folder.id) : '#';
+      setHref($('#lbOpen'), lb.folder ? driveFolderUrl(lb.folder.id) : '#');
       return;
     }
     lb.index = (i + n) % n;
@@ -1308,23 +1378,25 @@
     $('#lbName').textContent = f.name;
     $('#lbPath').textContent = [lb.title, f.p].filter(Boolean).join(' / ');
     $('#lbCount').textContent = `${lb.index + 1} / ${n}`;
-    $('#lbOpen').href = driveFileUrl(f.id);
+    setHref($('#lbOpen'), driveFileUrl(f.id));
     zoomReset(false);
     // Hiện ảnh nhỏ (đã có trong cache) trước, rồi thay bằng ảnh nét.
-    const small = thumbSrcs(f, 360), big = thumbSrcs(f, 1800);
+    const isLocal = Local.is(f.id), small = thumbSrcs(f, 360), big = thumbSrcs(f, 1800);
     const tok = lb.token + ':' + lb.index; lbImg.dataset.tok = tok;
     lbImg.classList.add('loading'); lbImg.alt = f.name;
-    lbImg.onerror = null; lbImg.src = small[0];
+    lbImg.onerror = null;
+    if (isLocal) lbImg.removeAttribute('src'); else lbImg.src = small[0];
     let bi = 0;
     const hi = new Image(); hi.referrerPolicy = 'no-referrer';
     hi.onload = () => { if (lbImg.dataset.tok === tok) { lbImg.src = hi.src; lbImg.classList.remove('loading'); } };
-    hi.onerror = () => { if (++bi < big.length) hi.src = big[bi]; else if (lbImg.dataset.tok === tok) lbImg.classList.remove('loading'); };
-    hi.src = big[0];
+    hi.onerror = () => { if (!isLocal && ++bi < big.length) hi.src = big[bi]; else if (lbImg.dataset.tok === tok) lbImg.classList.remove('loading'); };
+    if (isLocal) Local.url(f.id, false).then(u => { hi.src = u; }, e => { if (lbImg.dataset.tok === tok) { lbImg.classList.remove('loading'); setStatus('Lỗi: ' + errText(e)); } });
+    else hi.src = big[0];
     [...lbStrip.children].forEach((c, k) => c.classList.toggle('active', k === lb.index));
     const act = lbStrip.children[lb.index];
     if (act) act.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
     // Tải trước ảnh kế tiếp.
-    const nx = lb.list[(lb.index + 1) % n]; if (nx && n > 1) { const p = new Image(); p.referrerPolicy = 'no-referrer'; p.src = thumbSrcs(nx, 1800)[0]; }
+    const nx = lb.list[(lb.index + 1) % n]; if (nx && n > 1 && !isLocal) { const p = new Image(); p.referrerPolicy = 'no-referrer'; p.src = thumbSrcs(nx, 1800)[0]; }
   }
 
   async function openQuickLook(id, name) {
@@ -1465,7 +1537,7 @@
     $('#v3Name').textContent = f.name;
     $('#v3Path').textContent = [v3.title, f.p].filter(Boolean).join(' / ');
     $('#v3Count').textContent = n > 1 ? `${v3.index + 1} / ${n}` : '';
-    $('#v3Open').href = driveFileUrl(f.id);
+    setHref($('#v3Open'), driveFileUrl(f.id));
     markStrip(v3.index); v3Status('');
     const cached = memBufs.has(stlKey(f));
     v3Msg(cached ? '' : `Đang tải ${f.name}…`);
@@ -1941,5 +2013,5 @@
   $('#tagFilter').addEventListener('change', () => { if (state.view && state.items.length) renderGrid(); });
   scheduleRenew();
   document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - tagSync.last > 30e3) syncTags(); });
-  vault.load().catch(() => {}).finally(() => { updateKeyBtn(); route(); syncTags(); });
+  Promise.all([vault.load().catch(() => {}), Local.load()]).finally(() => { updateKeyBtn(); route(); syncTags(); });
 })();
