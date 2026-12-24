@@ -6,7 +6,7 @@
   const SHORTCUT = 'application/vnd.google-apps.shortcut';
   const LIST_FIELDS = 'nextPageToken,files(id,name,mimeType,size,modifiedTime,thumbnailLink,hasThumbnail,iconLink,resourceKey,parents,shortcutDetails(targetId,targetMimeType,targetResourceKey))';
   // Ảnh xem trước trên ô thư mục: dò tối đa 3 tầng con, tối đa 30 thư mục con mỗi ô.
-  const VERSION = '20261224b'; // trùng với ?v= trong index.html
+  const VERSION = '20261224c'; // trùng với ?v= trong index.html
   const PREVIEW = { max: 12, depth: 3, calls: 30 };
   // "Xem nhanh": dò kỹ hơn để lấy hết ảnh trong thư mục.
   const FULL = { max: 500, depth: 6, calls: 400, stl: 400 };
@@ -534,16 +534,16 @@
         const subs = [];
         for (const f of kids) {
           if (f.zip) {
-            // File ZIP trên máy: dò như thư mục con; đã có thư mục giải nén cùng tên bên cạnh thì bỏ qua, khỏi hiện hai lần.
-            const base = fold(f.name.slice(0, -4)).trim();
+            // File nén trên máy: dò như thư mục con; đã có thư mục giải nén cùng tên bên cạnh thì bỏ qua, khỏi hiện hai lần.
+            const base = fold(f.name.replace(/(\.part\d+)?\.\w+$/i, '')).trim();
             if (!kids.some(k => k.mimeType === FOLDER && !k.zip && fold(k.name).trim() === base)) subs.push(f);
             stats.arc++; stats.bytes += +f.size || 0;
-            if (depth === 0) { files++; exts.ZIP = (exts.ZIP || 0) + 1; }
+            if (depth === 0) { files++; const x = extOf(f.name); exts[x] = (exts[x] || 0) + 1; }
             continue;
           }
           if (f.mimeType === FOLDER) { subs.push(f); if (depth === 0) folders++; continue; }
           if (depth === 0) files++;
-          if (!n.packed) stats.bytes += +f.size || 0; // dung lượng trên ổ đĩa: bên trong ZIP đã tính theo file ZIP
+          if (!n.packed) stats.bytes += +f.size || 0; // dung lượng trên ổ đĩa: bên trong file nén đã tính theo file nén
           if (isStl(f)) { stats.stl++; if (stls.length < (lim.stl || 60)) stls.push(slimStl(f, n.path)); }
           else if (/\.(lys|lychee)$/i.test(f.name)) stats.lys++;
           else if (/\.(ctb|chitubox|cbddlp)$/i.test(f.name)) stats.ctb++;
@@ -831,7 +831,7 @@
     const rows = Local.roots().map(r => el('div', { class: 'rowwrap' }, row(ICON_DISK, r.name, '', { href: '#/' + r.id }),
       el('button', { type: 'button', class: 'row-x', title: 'Bỏ khỏi danh sách (không xoá file trên máy)', 'aria-label': `Bỏ ${r.name} khỏi danh sách`,
         onclick: async () => { await Local.remove(r.id); store.set('dp_recent_local', store.get('dp_recent_local', []).filter(x => !x.id.startsWith(r.id))); resetData(); renderHome(); } }, '✕')));
-    return panel('Trên máy này', Local.supported ? 'Xem ảnh và STL ngay trong ổ đĩa, kể cả trong file ZIP, không cần đưa lên Drive.' : 'Cần mở trang bằng Chrome hoặc Edge trên máy tính.',
+    return panel('Trên máy này', Local.supported ? 'Xem ảnh và STL ngay trong ổ đĩa, kể cả trong file ZIP, RAR, không cần đưa lên Drive.' : 'Cần mở trang bằng Chrome hoặc Edge trên máy tính.',
       rows, row(ICON_PLUS, rows.length ? 'Thêm thư mục khác' : 'Chọn thư mục', '', { class: 'row main', onclick: addLocal }),
       rows.length ? row(ICON_DUP, 'Dò file trùng với Drive', 'để dọn Drive', { href: '#/dups' }) : null);
   }
@@ -1272,7 +1272,7 @@
     const models = sorted(items.filter(f => isStl(f) && !isVisual(f)));
     const others = sorted(items.filter(f => f.mimeType !== FOLDER && !isVisual(f) && !isStl(f)));
     const out = [];
-    if (folders.length) out.push(el('div', { class: 'section-title' }, `${folders.some(f => f.zip) ? 'Thư mục và ZIP' : 'Thư mục'} (${folders.length})`), el('div', { class: 'grid' }, folders.map(folderCard)));
+    if (folders.length) out.push(el('div', { class: 'section-title' }, `${folders.some(f => f.zip) ? 'Thư mục và file nén' : 'Thư mục'} (${folders.length})`), el('div', { class: 'grid' }, folders.map(folderCard)));
     if (visuals.length) out.push(el('div', { class: 'section-title' }, `Ảnh (${visuals.length})`), el('div', { class: 'grid' }, visuals.map((f, i) => imageCard(f, i, visuals))));
     if (models.length) {
       const list = models.map(f => slimStl(f, ''));
@@ -1352,7 +1352,7 @@
     const st = r.stats || {};
     const plus = r.more ? '+' : '';
     // Dòng tóm tắt: số ảnh · số STL · dung lượng · có file slicer nào.
-    const zip = Local.isZip(card.dataset.id), segs = zip ? ['ZIP'] : [];
+    const zip = Local.isZip(card.dataset.id), segs = zip ? [extOf(card.dataset.name)] : [];
     if (r.count) segs.push(`${r.count}${plus} ảnh`);
     if (st.stl) segs.push(`${st.stl}${plus} STL`);
     if (st.bytes) segs.push(fmtSize(st.bytes) + plus);
