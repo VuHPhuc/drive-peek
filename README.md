@@ -16,6 +16,7 @@ Xem thư mục Google Drive được chia sẻ giống Drive, nhưng **mỗi th�
 Trang chủ → khung **Trên máy này** → **Chọn thư mục**. Xem ảnh, STL 3D, ghép phần, tìm và gắn nhãn như thư mục Drive; không cần API key hay đăng nhập.
 
 - Cần Chrome hoặc Edge trên máy tính. Trang chỉ xin quyền **đọc**; file không được tải lên đâu cả.
+- File **ZIP** mở được như thư mục, không cần giải nén ra ổ đĩa. Chưa đọc được RAR/7Z, ZIP có mật khẩu, ZIP chia nhiều phần và ZIP nằm trong ZIP.
 - Danh sách thư mục nhớ trong trình duyệt. Mở lại trang có thể phải bấm **Cho phép đọc**.
 - Khi đang ở trong thư mục trên máy, ô tìm kiếm chỉ tìm trong thư mục đó. Nhãn của thư mục trên máy không đồng bộ sang máy khác.
 - Vừa thêm/xoá file trên ổ đĩa thì tải lại trang (F5) để thấy.

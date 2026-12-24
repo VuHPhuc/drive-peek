@@ -15,7 +15,11 @@ window.STL = (() => {
 
   function parse(L, buf) {
     const g = new L.STLLoader().parse(buf);
-    if (!g.attributes.normal) g.computeVertexNormals();
+    // Nhiều phần mềm xuất STL để trống pháp tuyến (toàn số 0), dùng nguyên thì mô hình đen thui: tính lại từ các mặt.
+    const N = g.attributes.normal && g.attributes.normal.array;
+    let ok = !!N;
+    for (let i = 0; ok && i < N.length; i += 9) ok = N[i] * N[i] + N[i + 1] * N[i + 1] + N[i + 2] * N[i + 2] > 0.25;
+    if (!ok) g.computeVertexNormals();
     return g;
   }
   // Tìm "đáy": mặt phẳng lớn nhất nằm sát một mặt của khối bao (đáy đế, mặt cắt phẳng).
