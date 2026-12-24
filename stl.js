@@ -184,6 +184,15 @@ window.STL = (() => {
       has: i => meshes.has(i),
       setVisible(i, on) { const m = meshes.get(i); if (m) m.visible = on; },
       frame() { resize(); frame(L, s, aspect(), controls); },
+      // Kích thước các phần đang hiện, theo chiều đứng hiện tại: [rộng, sâu, cao]. STL không ghi đơn vị, thông lệ là mm.
+      size() {
+        const box = new THREE.Box3();
+        s.holder.updateMatrixWorld(true);
+        s.model.children.forEach(m => { if (m.visible) box.expandByObject(m); });
+        if (box.isEmpty()) return null;
+        const v = box.getSize(new THREE.Vector3());
+        return [v.x, v.z, v.y];
+      },
       reset() { controls.reset(); },
       get spinning() { return controls.autoRotate; },
       spin(on) { controls.autoRotate = on; },

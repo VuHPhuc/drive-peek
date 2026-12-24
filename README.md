@@ -17,6 +17,7 @@ Trang chủ → khung **Trên máy này** → **Chọn thư mục**. Xem ảnh, 
 
 - Cần Chrome hoặc Edge trên máy tính. Trang chỉ xin quyền **đọc**; file không được tải lên đâu cả.
 - File **ZIP** mở được như thư mục, không cần giải nén ra ổ đĩa. Chưa đọc được RAR/7Z, ZIP có mật khẩu, ZIP chia nhiều phần và ZIP nằm trong ZIP.
+- **Dò file trùng với Drive**: tìm file trong Drive của bạn đã có bản giống hệt (so MD5) trên máy, để biết xoá được gì khi Drive đầy. Trang chỉ liệt kê, không xoá. Đừng dò với thư mục đồng bộ của Google Drive.
 - Danh sách thư mục nhớ trong trình duyệt. Mở lại trang có thể phải bấm **Cho phép đọc**.
 - Khi đang ở trong thư mục trên máy, ô tìm kiếm chỉ tìm trong thư mục đó. Nhãn của thư mục trên máy không đồng bộ sang máy khác.
 - Vừa thêm/xoá file trên ổ đĩa thì tải lại trang (F5) để thấy.
@@ -33,7 +34,7 @@ Trang tĩnh, không có server: mọi request đi thẳng từ trình duyệt t�
 
 ## Tính năng mới
 
-- **Xem STL dạng 3D**: bấm vào file `.stl` để xoay (kéo chuột), zoom (cuộn), dời (chuột phải). Nút **Ghép tất cả** tải mọi phần và đặt chung một cảnh để xem cả figure.
+- **Xem STL dạng 3D**: bấm vào file `.stl` để xoay (kéo chuột), zoom (cuộn), dời (chuột phải). Dòng dưới cùng ghi kích thước rộng × sâu × cao (mm). Nút **Ghép tất cả** tải mọi phần và đặt chung một cảnh để xem cả figure.
 - **Ảnh đại diện từ STL**: folder không có ảnh nhưng có STL sẽ tự vẽ mô hình làm ảnh xem trước. Chỉ áp dụng cho file ≤ 40 MB; ảnh được lưu lại trong trình duyệt.
 - **Tìm theo tên**: gõ chữ vào ô trên cùng. Khi đã đăng nhập thì tìm trong toàn Drive; khi chỉ có API key thì tìm trong thư mục chia sẻ mở gần nhất.
 - **Nhãn**: ★ Yêu thích, Muốn in, Đã in cho từng folder. Lọc theo nhãn trên thanh công cụ; trang chủ có mục "Đã gắn nhãn".

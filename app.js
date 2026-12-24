@@ -6,6 +6,7 @@
   const SHORTCUT = 'application/vnd.google-apps.shortcut';
   const LIST_FIELDS = 'nextPageToken,files(id,name,mimeType,size,modifiedTime,thumbnailLink,hasThumbnail,iconLink,resourceKey,parents,shortcutDetails(targetId,targetMimeType,targetResourceKey))';
   // Ảnh xem trước trên ô thư mục: dò tối đa 3 tầng con, tối đa 30 thư mục con mỗi ô.
+  const VERSION = '20261224b'; // trùng với ?v= trong index.html
   const PREVIEW = { max: 12, depth: 3, calls: 30 };
   // "Xem nhanh": dò kỹ hơn để lấy hết ảnh trong thư mục.
   const FULL = { max: 500, depth: 6, calls: 400, stl: 400 };
@@ -780,6 +781,7 @@
     closeLightbox(); closeStl(); closeTagMenu();
     if (h.startsWith('find/')) return renderSearch(decodeURIComponent(h.slice(5)));
     if (h.startsWith('findin/')) { const [, at, q] = h.split('/'); if (Local.is(at) && q) return renderSearch(decodeURIComponent(q), at); }
+    if (h === 'dups') return renderDups();
     if (h === 'tagged' || h.startsWith('tagged/')) return renderTagged(h.slice(7));
     const ids = h.split('/').filter(isId);
     if (!ids.length) return renderHome();
@@ -814,6 +816,7 @@
   const ICON_DISK = '<svg viewBox="0 0 24 24"><path d="M6 3h12l3 10v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6L6 3zm1.5 2-2.1 7h13.2l-2.1-7h-9zM17 15.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"/></svg>';
   // Trang chủ: mỗi khung là một việc, dòng chữ nhỏ nói khung đó dùng để làm gì.
   const panel = (title, hint, ...rows) => el('section', { class: 'panel' }, el('h2', {}, title), el('p', {}, hint), rows.flat());
+  const ICON_DUP = '<svg viewBox="0 0 24 24"><path d="M16 1H4a2 2 0 0 0-2 2v14h2V3h12V1zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11v14z"/></svg>';
   const row = (icon, text, note, attrs) => el(attrs.href ? 'a' : 'button', { class: 'row', type: attrs.href ? null : 'button', html: icon, ...attrs },
     el('span', { title: text }, text), note === '' ? null : el('small', {}, note));
   function drivePanel() {
@@ -827,9 +830,10 @@
   function localPanel() {
     const rows = Local.roots().map(r => el('div', { class: 'rowwrap' }, row(ICON_DISK, r.name, '', { href: '#/' + r.id }),
       el('button', { type: 'button', class: 'row-x', title: 'Bỏ khỏi danh sách (không xoá file trên máy)', 'aria-label': `Bỏ ${r.name} khỏi danh sách`,
-        onclick: async () => { await Local.remove(r.id); resetData(); renderHome(); } }, '✕')));
+        onclick: async () => { await Local.remove(r.id); store.set('dp_recent_local', store.get('dp_recent_local', []).filter(x => !x.id.startsWith(r.id))); resetData(); renderHome(); } }, '✕')));
     return panel('Trên máy này', Local.supported ? 'Xem ảnh và STL ngay trong ổ đĩa, kể cả trong file ZIP, không cần đưa lên Drive.' : 'Cần mở trang bằng Chrome hoặc Edge trên máy tính.',
-      rows, row(ICON_PLUS, rows.length ? 'Thêm thư mục khác' : 'Chọn thư mục', '', { class: 'row main', onclick: addLocal }));
+      rows, row(ICON_PLUS, rows.length ? 'Thêm thư mục khác' : 'Chọn thư mục', '', { class: 'row main', onclick: addLocal }),
+      rows.length ? row(ICON_DUP, 'Dò file trùng với Drive', 'để dọn Drive', { href: '#/dups' }) : null);
   }
   function tagPanel() {
     const all = Object.values(tagsAll());
@@ -857,9 +861,11 @@
     const recent = store.get('dp_recent', []);
     const canRead = signedIn() || (getKey() && !auth.token);
     const out = [el('div', { class: 'panels' }, drivePanel(), localPanel(), tagPanel())];
-    if (recent.length) out.push(el('div', { class: 'section-title' }, 'Mở gần đây'),
-      canRead ? el('div', { class: 'grid' }, recent.map(r => folderCard({ id: r.id, name: r.name || r.id, mimeType: FOLDER })))
-        : el('div', { class: 'recent' }, recent.map(r => el('a', { href: '#/' + r.id, html: ICON_FOLDER },
+    // Có quyền xem thì hiện thành ô có ảnh; thư mục Drive khi chưa đăng nhập thì chỉ hiện tên.
+    const cards = [...(canRead ? recent : []), ...store.get('dp_recent_local', [])].sort((a, b) => b.at - a.at);
+    if (cards.length || recent.length) out.push(el('div', { class: 'section-title' }, 'Mở gần đây'));
+    if (cards.length) out.push(el('div', { class: 'grid' }, cards.map(r => folderCard({ id: r.id, name: r.name || r.id, mimeType: FOLDER, path: r.path }))));
+    if (recent.length && !canRead) out.push(el('div', { class: 'recent' }, recent.map(r => el('a', { href: '#/' + r.id, html: ICON_FOLDER },
           el('span', {}, r.name || r.id), el('small', {}, new Date(r.at).toLocaleDateString('vi-VN'))))));
     main.replaceChildren(...out);
     watchCards();
@@ -873,7 +879,7 @@
 
   async function renderFolder(ids) {
     abortView();
-    const view = { ctrl: new AbortController(), ids };
+    const view = { ctrl: new AbortController(), ids }, prev = state.path;
     state.view = view; state.path = ids; state.filter = '';
     const id = ids[ids.length - 1];
     $('#filterInput').value = ''; $('#tagFilter').value = '';
@@ -909,6 +915,15 @@
     }
     state.items = items;
     renderGrid();
+    if (local) noteLocal(ids, prev);
+  }
+  // Mở gần đây cho thư mục trên máy: nhớ thư mục con sâu nhất đã vào (thư mục gốc thì có sẵn ở khung Trên máy này).
+  // Lùi ra thư mục cha không tính là mở mới.
+  function noteLocal(ids, prev) {
+    const id = ids[ids.length - 1];
+    if (Local.roots().some(r => r.id === id) || (prev.length > ids.length && ids.every((x, i) => x === prev[i]))) return;
+    const rest = store.get('dp_recent_local', []).filter(r => !ids.includes(r.id));
+    store.set('dp_recent_local', [{ id, name: Local.name(id), path: ids, at: Date.now() }, ...rest].slice(0, 8));
   }
 
   function showFolderError(e, id) {
@@ -994,6 +1009,96 @@
     state.items = Object.entries(tagsAll()).map(([id, v]) => ({ id, name: v.n || id, mimeType: FOLDER, modifiedTime: new Date(v.at || 0).toISOString() }));
     if (tag in TAGS) $('#tagFilter').value = tag;
     renderGrid();
+  }
+
+  // ---------- dò file trùng giữa Drive và máy ----------
+  let dupLast = null; // kết quả lần dò gần nhất, giữ tới khi đóng trang
+  function renderDups() {
+    abortView();
+    state.view = { ctrl: new AbortController(), ids: [] }; state.path = []; state.items = [];
+    $('#toolbar').hidden = true;
+    document.title = 'Dò file trùng · Drive Peek';
+    window.scrollTo(0, 0);
+    const roots = Local.roots(), body = el('div', {});
+    main.replaceChildren(el('div', { class: 'dups' },
+      el('a', { href: '#/' }, '‹ Trang chủ'), el('h1', {}, 'Dò file trùng giữa Drive và máy'),
+      el('p', {}, 'Tìm file trong Drive của bạn đã có bản giống hệt từng byte trong: ', el('b', {}, roots.map(r => r.name).join(', ') || '(chưa chọn thư mục nào)'), '. Trang chỉ đọc và liệt kê, không xoá gì; bạn tự xoá trên Drive.'),
+      el('div', { class: 'notice error' }, el('div', { class: 'grow' }, el('b', {}, 'Đừng dò với thư mục đồng bộ của Google Drive '), '(ổ G:, “My Drive”…). File ở đó chính là file trên Drive: xoá trên Drive là mất luôn ở máy.')),
+      body));
+    if (!roots.length) { body.append(el('button', { class: 'primary-btn', onclick: addLocal }, 'Chọn thư mục trên máy')); return; }
+    if (!signedIn()) { body.append(loginNotice('Cần đăng nhập Google để đọc danh sách file trong Drive của bạn.')); return; }
+    if (dupLast) showDups(body, dupLast);
+    else body.append(el('button', { class: 'primary-btn', onclick: () => runDups(body) }, 'Bắt đầu dò'));
+  }
+  async function runDups(body) {
+    const view = state.view, line = el('div', { class: 'grow' }, 'Đang xin quyền đọc thư mục trên máy…'), bar = el('progress', { max: 1 });
+    const stop = new AbortController(), quit = () => stop.abort();
+    view.ctrl.signal.addEventListener('abort', quit, { once: true });
+    const btn = el('button', { class: 'ghost-btn', onclick: quit }, 'Dừng');
+    body.replaceChildren(el('div', { class: 'notice' }, line, btn), bar);
+    const num = n => n.toLocaleString('vi-VN');
+    try {
+      const roots = [], denied = [];
+      for (const r of Local.roots()) (await Local.grant(r.id).catch(() => false) ? roots : denied).push(r);
+      if (!roots.length) throw new AppError('locperm', 'Chưa được phép đọc thư mục nào trên máy. Bấm dò lại rồi chọn cho phép.');
+      const drive = []; let pageToken = '';
+      do {
+        line.textContent = `Đang đọc danh sách Drive… ${num(drive.length)} mục`;
+        const params = { q: "'me' in owners and trashed = false", fields: 'nextPageToken,files(id,name,mimeType,size,md5Checksum,parents)', pageSize: 1000 };
+        if (pageToken) params.pageToken = pageToken;
+        const r = await api('', params, { signal: stop.signal });
+        drive.push(...(r.files || [])); pageToken = r.nextPageToken || '';
+      } while (pageToken);
+      const known = (await idbGet('dupmd5')) || {};
+      const r = await Dups.compare({ drive, roots, known, signal: stop.signal, worker: 'md5.js?v=' + VERSION, progress: p => {
+        if (p.step === 'walk') { line.textContent = `Đang đọc danh sách file trên máy… ${num(p.count)} file`; return; }
+        bar.value = p.total ? p.read / p.total : 1;
+        line.textContent = `Đang đối chiếu nội dung: ${fmtSize(p.read) || '0 B'} / ${fmtSize(p.total) || '0 B'} · đã thấy ${num(p.found)} file trùng`;
+      } });
+      idbPut('dupmd5', known); // lần dò sau khỏi đọc lại file chưa đổi
+      if (state.view !== view) return;
+      // Thư mục "đủ hết" thì hỏi lại Drive: bên trong có thể còn file của người khác hoặc lối tắt.
+      line.textContent = 'Đang kiểm tra lại các thư mục…'; btn.hidden = true;
+      const blocked = new Set(), ids = new Set(drive.filter(f => f.mimeType === FOLDER).map(f => f.id));
+      const check = [...new Set(Dups.group(drive, r.match).folders.flatMap(d => d.ids))];
+      await Promise.all(check.map(async id => {
+        const kids = await batchedList(id, view.ctrl.signal).catch(() => null);
+        if (!kids || kids.some(f => f.shortcut || !(f.mimeType === FOLDER ? ids : r.match).has(f.id))) blocked.add(id);
+      }));
+      if (state.view !== view) return;
+      dupLast = { ...Dups.group(drive, r.match, blocked), ...{ stopped: r.stopped, failed: r.failed, skipped: r.skipped, denied: denied.map(x => x.name), nDrive: drive.filter(f => f.mimeType !== FOLDER).length, nDisk: r.count } };
+      showDups(body, dupLast);
+    } catch (e) {
+      if (state.view !== view) return;
+      body.replaceChildren(isAbort(e) ? el('div', { class: 'state' }, 'Đã dừng.') : el('div', { class: 'state error' }, errText(e)),
+        el('button', { class: 'primary-btn', onclick: () => runDups(body) }, 'Dò lại'));
+    }
+  }
+  function showDups(body, d) {
+    const num = n => n.toLocaleString('vi-VN');
+    const line = (icon, name, bytes, where, url, extra) => el('a', { class: 'dup', href: url, target: '_blank', rel: 'noopener', html: icon },
+      el('span', {}, el('b', {}, name), el('small', {}, where), extra ? el('small', {}, extra) : null), el('small', {}, fmtSize(bytes) || '0 B'));
+    // Danh sách dài thì hiện dần.
+    const section = (title, hint, list, draw) => {
+      if (!list.length) return null;
+      const box = el('div', {}), more = el('button', { class: 'ghost-btn', type: 'button' }); let n = 0;
+      const next = () => { box.append(...list.slice(n, n + 200).map(draw)); n += 200; more.hidden = n >= list.length; more.textContent = `Hiện thêm (còn ${num(list.length - n)})`; };
+      more.onclick = next; next();
+      return [el('div', { class: 'section-title' }, `${title} (${num(list.length)})`), el('p', {}, hint), box, more];
+    };
+    const notes = [d.stopped ? 'Bạn đã dừng giữa chừng: danh sách chỉ gồm phần đã đối chiếu xong.' : '',
+      d.denied.length ? `Bỏ qua vì chưa được phép đọc: ${d.denied.join(', ')}. Bấm “Dò lại” rồi chọn cho phép.` : '',
+      d.skipped.length ? `Bỏ qua thư mục đồng bộ của Google Drive: ${d.skipped.join(', ')}.` : '',
+      d.failed ? `${num(d.failed)} file hoặc thư mục trên máy không đọc được.` : ''].filter(Boolean);
+    body.replaceChildren(...[
+      el('div', { class: 'notice ok' }, el('div', { class: 'grow' }, el('b', {}, d.n ? `${num(d.n)} file trên Drive đã có trên máy, chiếm ${fmtSize(d.bytes) || '0 B'}.` : 'Không thấy file nào trùng.'),
+        ` Đã so ${num(d.nDrive)} file Drive với ${num(d.nDisk)} file trên máy.` + (d.n ? ' Xoá xong nhớ dọn Thùng rác của Drive thì mới có thêm chỗ.' : '')),
+      el('button', { class: 'ghost-btn', onclick: () => runDups(body) }, 'Dò lại')),
+      ...notes.map(t => el('p', {}, t)),
+      ...(section('Cả thư mục đã có trên máy', 'Mọi file bên trong đều đã có trên máy, xoá được cả thư mục. Bấm để mở trên Drive.', d.folders,
+        f => line(ICON_FOLDER, f.name, f.bytes, f.where, driveFolderUrl(f.id), `${num(f.n)} file`)) || []),
+      ...(section('File lẻ đã có trên máy', 'Bấm để mở file trên Drive.', d.files,
+        f => line(ICON_FILE, f.name, f.bytes, f.where, driveFileUrl(f.id), 'Trên máy: ' + Local.path(f.at))) || [])].filter(Boolean));
   }
 
   // ---------- nhãn ----------
@@ -1212,7 +1317,11 @@
       el('div', { class: 'thumb' }, el('div', { class: 'shimmer' }), el('div', { class: 'tagrow' })),
       el('div', { class: 'sub' }, 'Đang dò ảnh…'));
     paintTags(card);
-    const open = () => go([...state.path, f.id]);
+    const open = async () => {
+      // Chrome quên quyền đọc sau khi đóng trang: xin lại ngay trong lần bấm này.
+      if (card.classList.contains('locked') && await Local.grant(f.id).catch(() => false)) resetData();
+      go(f.path || [...state.path, f.id]);
+    };
     const quick = () => card.classList.contains('has-stl') && !card.classList.contains('has-img') ? openStlFolder(f.id, f.name) : openQuickLook(f.id, f.name);
     card.addEventListener('click', e => {
       if (e.target.closest('.thumb') && (card.classList.contains('has-img') || card.classList.contains('has-stl'))) quick();
@@ -1229,10 +1338,11 @@
       if (card.isConnected) fillCard(card, r);
     } catch (e) {
       if (isAbort(e) || !card.isConnected) return;
-      const thumb = card.querySelector('.thumb');
-      thumb.replaceChildren(el('div', { class: 'noimg err', html: ICON_FOLDER }, errText(e)), el('div', { class: 'tagrow' }));
+      const thumb = card.querySelector('.thumb'), locked = e.code === 'locperm';
+      card.classList.toggle('locked', locked);
+      thumb.replaceChildren(el('div', { class: locked ? 'noimg' : 'noimg err', html: ICON_FOLDER }, locked ? 'Bấm để cho phép đọc lại' : errText(e)), el('div', { class: 'tagrow' }));
       paintTags(card);
-      card.querySelector('.sub').textContent = 'Không đọc được';
+      card.querySelector('.sub').textContent = locked ? 'Thư mục trên máy' : 'Không đọc được';
     }
   }
 
@@ -1544,6 +1654,11 @@
     if (act) act.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
   }
   const mb = b => (b / 2 ** 20).toFixed(b < 10 * 2 ** 20 ? 1 : 0);
+  // "45 × 38 × 120 mm (rộng × sâu × cao)"
+  function sizeText(viewer) {
+    const v = viewer && viewer.size(); if (!v) return '';
+    return v.map(x => x.toLocaleString('vi-VN', { maximumFractionDigits: x < 100 ? 1 : 0 })).join(' × ') + ' mm (rộng × sâu × cao)';
+  }
   async function prepare() {
     if (v3.ctrl) v3.ctrl.abort();
     v3.ctrl = new AbortController();
@@ -1582,7 +1697,7 @@
       viewer.frame(); viewer.spin(v3.spin);
       v3Msg(''); showPh(null);
       prefetchNext();
-      v3Status(`${tris.toLocaleString('vi-VN')} tam giác · ${fmtSize(f.size || buf.byteLength)} · kéo để xoay, cuộn để zoom, chuột giữa/phải để dời, nháy đúp để chọn tâm xoay`);
+      v3Status(`${sizeText(viewer)} · ${tris.toLocaleString('vi-VN')} tam giác · ${fmtSize(f.size || buf.byteLength)} · kéo để xoay, cuộn để zoom, chuột giữa/phải để dời, nháy đúp để chọn tâm xoay`);
       // Tiện thể lưu ảnh thu nhỏ cho lần sau (nếu chưa có).
       if (!(await idbGet(thumbKey(f)))) STL.thumb(buf).then(url => { idbPut(thumbKey(f), url); thumbMem.set(thumbKey(f), Promise.resolve(url)); }).catch(() => {});
     } catch (e) {
@@ -1800,7 +1915,7 @@
   function asmStatus(extra = '') {
     const a = v3.asm; if (!a) return;
     const nOff = [...a.on.values()].filter(on => !on).length;
-    v3Status([a.summary || '', extra, nOff ? `${nOff} phần đang ẩn` : '',
+    v3Status([a.summary ? sizeText(a.viewer) : '', a.summary || '', extra, nOff ? `${nOff} phần đang ẩn` : '',
       'Bấm từng phần ở cột phải để ẩn/hiện hoặc đổi bản · 🔍 xem riêng · ⌖ căn lại khung'].filter(Boolean).join(' · '));
   }
   // Mở khung 3D cho cả thư mục (gồm mọi thư mục con). start: danh sách hiện ngay trong lúc dò.
@@ -1839,7 +1954,7 @@
     const vw = v3.viewer; if (!vw) return;
     const next = UP_ORDER[(UP_ORDER.indexOf(vw.manual) + 1) % UP_ORDER.length];
     vw.setDown(next);
-    v3Status(next ? `Chiều đứng: ${UP_NAME[next]} (bấm ⇅ tiếp để đổi)` : `Chiều đứng: tự nhận (${UP_NAME[vw.down] || ''})`);
+    v3Status((next ? `Chiều đứng: ${UP_NAME[next]} (bấm ⇅ tiếp để đổi)` : `Chiều đứng: tự nhận (${UP_NAME[vw.down] || ''})`) + ' · ' + sizeText(vw));
   };
   $('#v3Spin').onclick = () => { v3.spin = !v3.spin; store.set('dp_spin', v3.spin); if (v3.viewer) v3.viewer.spin(v3.spin); $('#v3Spin').classList.toggle('on', v3.spin); };
   $('#v3Spin').classList.toggle('on', v3.spin);
