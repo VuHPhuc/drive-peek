@@ -18,6 +18,7 @@ Trang chủ → khung **Trên máy này** → **Chọn thư mục**. Xem ảnh, 
 - Cần Chrome hoặc Edge trên máy tính. Trang chỉ xin quyền **đọc**; file không được tải lên đâu cả.
 - File **ZIP** và **RAR** mở được như thư mục, không cần giải nén ra ổ đĩa. RAR nhiều phần (`.part1.rar`, `.part2.rar`…) thì để đủ các phần cùng một chỗ. Chưa đọc được 7Z, file nén có mật khẩu, ZIP chia nhiều phần và file nén nằm trong file nén. RAR giải nén bằng [node-unrar-js](https://github.com/YuJianrong/node-unrar.js) (UnRAR), tải từ jsDelivr khi gặp file RAR đầu tiên.
 - **Dò file trùng với Drive**: tìm file trong Drive của bạn đã có bản giống hệt (so MD5) trên máy, để biết xoá được gì khi Drive đầy. Trang chỉ liệt kê, không xoá. Đừng dò với thư mục đồng bộ của Google Drive.
+- Ảnh thu nhỏ được lưu lại trong trình duyệt (tối đa khoảng 6000 ảnh) nên mở lần sau hiện ngay. File đổi thì tự vẽ lại; bấm **Xoá bộ nhớ đệm ảnh** trong ⚙ hoặc bỏ thư mục khỏi danh sách để xoá.
 - Danh sách thư mục nhớ trong trình duyệt. Mở lại trang có thể phải bấm **Cho phép đọc**.
 - Khi đang ở trong thư mục trên máy, ô tìm kiếm chỉ tìm trong thư mục đó. Nhãn của thư mục trên máy không đồng bộ sang máy khác.
 - Vừa thêm/xoá file trên ổ đĩa thì tải lại trang (F5) để thấy.
