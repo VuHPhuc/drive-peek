@@ -6,7 +6,7 @@
   const SHORTCUT = 'application/vnd.google-apps.shortcut';
   const LIST_FIELDS = 'nextPageToken,files(id,name,mimeType,size,modifiedTime,thumbnailLink,hasThumbnail,iconLink,resourceKey,parents,shortcutDetails(targetId,targetMimeType,targetResourceKey))';
   // Ảnh xem trước trên ô thư mục: dò tối đa 3 tầng con, tối đa 30 thư mục con mỗi ô.
-  const VERSION = '20261224c'; // trùng với ?v= trong index.html
+  const VERSION = '20261225a'; // trùng với ?v= trong index.html
   const PREVIEW = { max: 12, depth: 3, calls: 30 };
   // "Xem nhanh": dò kỹ hơn để lấy hết ảnh trong thư mục.
   const FULL = { max: 500, depth: 6, calls: 400, stl: 400 };
@@ -579,10 +579,10 @@
     all.slice(0, Math.ceil(all.length / 2) + 1).forEach(([k]) => store.del(k));
     store.set(k, { at: Date.now(), v });
   }
-  function resetData() { pvMem.clear(); listCache.clear(); metaCache.clear(); }
+  function resetData() { pvMem.clear(); listCache.clear(); metaCache.clear(); imgReady.clear(); }
   function clearCache() {
     store.keys().filter(k => k.startsWith('dp_pv')).forEach(k => store.del(k));
-    thumbMem.clear(); memBufs.clear(); memBytes = 0; store.del('dp_stlidx');
+    thumbMem.clear(); memBufs.clear(); memBytes = 0; store.del('dp_stlidx'); Local.forgetThumbs();
     vault.idb('readwrite', s => {
       const r = s.getAllKeys();
       r.onsuccess = () => r.result.filter(k => /^(th\d*|stl):/.test(String(k))).forEach(k => s.delete(k));
@@ -718,20 +718,51 @@
     out.push(`https://drive.google.com/thumbnail?id=${f.id}&sz=w${size}`);
     return out;
   }
-  // Ảnh trên máy: chỉ đọc và thu nhỏ khi sắp hiện ra màn hình.
-  const localImg = new WeakMap();
-  const localIo = new IntersectionObserver(entries => {
-    for (const en of entries) if (en.isIntersecting) {
-      const img = en.target; localIo.unobserve(img);
-      Local.url(localImg.get(img), true).then(u => { img.src = u; }, () => img.classList.add('broken'));
+  // Ảnh trong lưới: chỉ tải khi sắp hiện ra màn hình. Trong lúc chờ (đọc ổ đĩa, thử link dự phòng) thẻ <img> giữ một
+  // điểm ảnh trong suốt trên nền lấp lánh, vì thẻ chưa có src hoặc src lỗi sẽ bị trình duyệt vẽ thành ảnh vỡ.
+  const BLANK = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+  const NO_PIC = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="-20 -20 64 64"><path fill="#888" d="M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2zM8.5 13.5l2.5 3 3.5-4.5 4.5 6H5l3.5-4.5z"/></svg>');
+  const imgJobs = new WeakMap(); // <img> -> { f, size, key, near, busy }
+  const imgReady = new Map();    // ảnh đã tải được -> địa chỉ, để vẽ lại lưới thì hiện ngay
+  const imgIo = new IntersectionObserver(entries => {
+    for (const en of entries) {
+      const j = imgJobs.get(en.target);
+      j.near = en.isIntersecting;
+      if (j.near) loadImg(en.target, j);
     }
   }, { rootMargin: '600px' });
-  function makeImg(f, size, cls) {
-    const img = el('img', { alt: f.name || '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer', class: cls });
-    if (Local.is(f.id)) { localImg.set(img, f.id); localIo.observe(img); return img; }
-    const srcs = thumbSrcs(f, size); let i = 0;
-    img.addEventListener('error', () => { if (++i < srcs.length) img.src = srcs[i]; else img.classList.add('broken'); });
-    img.src = srcs[0];
+  const tryImg = src => new Promise((res, rej) => {
+    const p = new Image(); p.referrerPolicy = 'no-referrer';
+    p.onload = () => res(src); p.onerror = () => rej(new AppError('noimg')); p.src = src;
+  });
+  async function findImg(j) {
+    if (Local.is(j.f.id)) return tryImg(await Local.url(j.f.id, j.size, () => j.near));
+    let err;
+    for (const s of thumbSrcs(j.f, j.size)) try { return await tryImg(s); } catch (e) { err = e; }
+    throw err;
+  }
+  async function loadImg(img, j) {
+    if (j.busy) return;
+    j.busy = true;
+    try {
+      const src = await findImg(j);
+      imgReady.set(j.key, src);
+      img.src = src; img.classList.replace('wait', 'fade');
+    } catch (e) {
+      // Cuộn qua trước khi tới lượt: đợi lần hiện ra kế tiếp.
+      if (isAbort(e)) { j.busy = false; if (j.near) loadImg(img, j); return; }
+      img.src = NO_PIC; img.classList.replace('wait', 'broken');
+    }
+    imgIo.unobserve(img);
+  }
+  function makeImg(f, size) {
+    const j = { f, size, key: size + ':' + f.id, near: false, busy: false };
+    const img = el('img', { alt: f.name || '', decoding: 'async', referrerpolicy: 'no-referrer' });
+    const wait = () => { imgReady.delete(j.key); img.src = BLANK; img.classList.add('wait'); imgJobs.set(img, j); imgIo.observe(img); };
+    const src = imgReady.get(j.key);
+    if (!src) { wait(); return img; }
+    img.addEventListener('error', wait, { once: true }); // địa chỉ cũ đã hết hạn
+    img.src = src;
     return img;
   }
 
@@ -1516,12 +1547,12 @@
     const tok = lb.token + ':' + lb.index; lbImg.dataset.tok = tok;
     lbImg.classList.add('loading'); lbImg.alt = f.name;
     lbImg.onerror = null;
-    if (isLocal) lbImg.removeAttribute('src'); else lbImg.src = small[0];
+    lbImg.src = isLocal ? imgReady.get('360:' + f.id) || imgReady.get('480:' + f.id) || BLANK : small[0];
     let bi = 0;
     const hi = new Image(); hi.referrerPolicy = 'no-referrer';
     hi.onload = () => { if (lbImg.dataset.tok === tok) { lbImg.src = hi.src; lbImg.classList.remove('loading'); } };
     hi.onerror = () => { if (!isLocal && ++bi < big.length) hi.src = big[bi]; else if (lbImg.dataset.tok === tok) lbImg.classList.remove('loading'); };
-    if (isLocal) Local.url(f.id, false).then(u => { hi.src = u; }, e => { if (lbImg.dataset.tok === tok) { lbImg.classList.remove('loading'); setStatus('Lỗi: ' + errText(e)); } });
+    if (isLocal) Local.url(f.id).then(u => { hi.src = u; }, e => { if (lbImg.dataset.tok === tok) { lbImg.classList.remove('loading'); setStatus('Lỗi: ' + errText(e)); } });
     else hi.src = big[0];
     [...lbStrip.children].forEach((c, k) => c.classList.toggle('active', k === lb.index));
     const act = lbStrip.children[lb.index];

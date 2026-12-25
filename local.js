@@ -11,7 +11,8 @@ window.LocalFS = (() => {
   // File nén mở được như thư mục. Bộ RAR nhiều phần thì chỉ phần 1 (các phần sau tự nối vào).
   const PACK = { test: n => /\.zip$/i.test(n) || (/\.rar$/i.test(n) && !/\.part0*([2-9]|[1-9]\d+)\.rar$/i.test(n)) };
   const RAR_WORKER = 'rar.js' + (/\?.*/.exec(document.currentScript.src) || [''])[0];
-  const THUMB_SIDE = 640, URL_MAX = 1500;
+  const THUMB_WORKER = RAR_WORKER.replace('rar.js', 'thumb.js');
+  const THUMB_SIDES = [360, 640], THUMB_KEEP = 6000, URL_MAX = 1500;
 
   const supported = typeof window.showDirectoryPicker === 'function';
   let roots = [];              // [{ id, name, h }]
@@ -38,7 +39,7 @@ window.LocalFS = (() => {
     };
     return fn => new Promise((res, rej) => { q.push({ fn, res, rej }); next(); });
   }
-  const listLimit = limiter(8), unzipLimit = limiter(4), statLimit = limiter(32), drawLimit = limiter(3);
+  const listLimit = limiter(8), unzipLimit = limiter(4), statLimit = limiter(32), drawLimit = limiter(Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) >> 1)));
 
   // ---------- ID <-> đường dẫn ----------
   const enc = s => btoa(String.fromCharCode(...new TextEncoder().encode(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -95,6 +96,7 @@ window.LocalFS = (() => {
     for (const k of handles.keys()) if (k.startsWith(rootId)) handles.delete(k);
     for (const k of zips.keys()) if (k.startsWith(rootId)) zips.delete(k);
     await db('readwrite', s => s.delete(rootId)).catch(() => {});
+    forgetThumbs(rootId);
   }
   // Mở lại trình duyệt thì quyền đọc có thể phải xin lại; phải gọi ngay khi người dùng vừa bấm.
   async function grant(id) {
@@ -259,9 +261,10 @@ window.LocalFS = (() => {
       return it ? { id, name: nm, mimeType: mimeOf(nm), size: it.size, modifiedTime: it.time } : { id, name: nm, mimeType: FOLDER };
     });
   }
+  const itemIn = (dirs, inner) => (dirs.get(inner.slice(0, -1).join('/')) || new Map()).get(inner[inner.length - 1]);
   async function unzip(z) {
     const { f, base, dirs, rar, files } = await zipIndex(z);
-    const nm = z.inner[z.inner.length - 1], it = (dirs.get(z.inner.slice(0, -1).join('/')) || new Map()).get(nm);
+    const nm = z.inner[z.inner.length - 1], it = itemIn(dirs, z.inner);
     if (!it) throw fail('locgone', 'Không còn thấy mục này trong file nén.');
     if (it.locked) throw badZip(LOCKED);
     const made = b => new File([b], nm, { type: mimeOf(nm), lastModified: Date.parse(it.time) });
@@ -318,22 +321,72 @@ window.LocalFS = (() => {
   }
 
   // Ảnh: bản thu nhỏ cho lưới (đỡ tốn RAM khi thư mục toàn ảnh render lớn), bản gốc khi phóng to.
-  async function shrink(f) {
-    let bmp;
-    try { bmp = await createImageBitmap(f); } catch { return f; } // vd. SVG
-    const k = Math.min(1, THUMB_SIDE / Math.min(bmp.width, bmp.height));
-    const c = document.createElement('canvas');
-    c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k));
-    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
-    bmp.close();
-    return new Promise(res => c.toBlob(b => res(b || f), 'image/webp', 0.85));
+  // Thu nhỏ trong vài worker chạy song song; kết quả cất vào IndexedDB để lần sau mở là có ngay.
+  const idle = [];
+  function shrink(f, side) {
+    return new Promise(res => {
+      const w = idle.pop() || new Worker(THUMB_WORKER);
+      w.onmessage = ({ data }) => { idle.push(w); res(data); };
+      w.onerror = () => { w.terminate(); res(null); };
+      w.postMessage({ f, side });
+    });
   }
-  function url(id, small) {
-    const k = (small ? 's:' : 'f:') + id;
+  let thumbDb = null, puts = 0;
+  function thumbs(mode, fn) {
+    if (!thumbDb) thumbDb = new Promise((res, rej) => {
+      const r = indexedDB.open('drive-peek-thumbs', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('t').createIndex('at', 'at');
+      r.onerror = () => rej(r.error);
+      r.onsuccess = () => { r.result.onclose = () => { thumbDb = null; }; res(r.result); };
+    });
+    return thumbDb.then(d => new Promise((res, rej) => {
+      const tx = d.transaction('t', mode), q = fn(tx.objectStore('t'));
+      tx.oncomplete = () => res(q && q.result);
+      tx.onerror = tx.onabort = () => rej(tx.error);
+    }));
+  }
+  function saveThumb(k, blob) {
+    thumbs('readwrite', s => s.put({ at: Date.now(), blob }, k)).catch(() => {}); // không lưu được thì lần sau vẽ lại
+    if (puts++ % 500) return;
+    thumbs('readwrite', s => { // quá nhiều thì bỏ bớt bản cũ nhất
+      s.count().onsuccess = e => {
+        let over = e.target.result - THUMB_KEEP;
+        if (over > 0) s.index('at').openCursor().onsuccess = c => { const x = c.target.result; if (x && over-- > 0) { x.delete(); x.continue(); } };
+      };
+    }).catch(() => {});
+  }
+  const forgetThumbs = rootId => thumbs('readwrite', s => rootId ? s.delete(IDBKeyRange.bound(rootId, rootId + '\uffff')) : s.clear()).catch(() => {});
+  // Dấu nhận biết file đã đổi hay chưa: dung lượng + giờ sửa.
+  async function stamp(id) {
+    try {
+      const z = await inZip(id);
+      if (z && z.inner.length) {
+        const it = itemIn((await zipIndex(z)).dirs, z.inner);
+        if (!it) throw fail('locgone', 'Không còn thấy mục này trong file nén.');
+        return `${it.size}|${it.time}`;
+      }
+      const f = await (await handle(id, 'file')).getFile();
+      return `${f.size}|${f.lastModified}`;
+    } catch (e) { throw wrap(e); }
+  }
+  async function thumb(id, side, wanted) {
+    const k = `${id}|${side}|${await stamp(id)}`;
+    const hit = await thumbs('readonly', s => s.get(k)).catch(() => null);
+    if (hit) return hit.blob;
+    return drawLimit(async () => {
+      if (wanted && !wanted()) throw new DOMException('skip', 'AbortError'); // đã cuộn qua: nhường lượt cho ảnh đang nhìn thấy
+      const f = await file(id), b = await shrink(f, side);
+      if (b) saveThumb(k, b);
+      return b || f;
+    });
+  }
+  // size: cỡ cần hiện (px), 0 là ảnh gốc. wanted: hỏi lại trước khi vẽ, trả về false thì bỏ (lỗi AbortError).
+  function url(id, size = 0, wanted) {
+    const side = size && THUMB_SIDES.find(s => s >= size) || (size ? THUMB_SIDES[THUMB_SIDES.length - 1] : 0), k = side + ':' + id;
     if (urls.has(k)) return urls.get(k);
-    const p = small ? drawLimit(async () => URL.createObjectURL(await shrink(await file(id)))) : file(id).then(f => URL.createObjectURL(f));
+    const p = (side ? thumb(id, side, wanted) : file(id)).then(b => URL.createObjectURL(b));
     urls.set(k, p);
-    p.catch(() => urls.delete(k));
+    p.catch(() => { if (urls.get(k) === p) urls.delete(k); });
     if (urls.size > URL_MAX) {
       const [old, op] = urls.entries().next().value;
       urls.delete(old); op.then(u => URL.revokeObjectURL(u), () => {});
@@ -341,5 +394,5 @@ window.LocalFS = (() => {
     return p;
   }
 
-  return { supported, is, isZip, load, roots: () => roots, pick, remove, grant, list, file, read, url, name, path };
+  return { supported, is, isZip, load, roots: () => roots, pick, remove, grant, list, file, read, url, forgetThumbs, name, path };
 })();
