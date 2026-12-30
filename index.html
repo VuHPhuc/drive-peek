@@ -6,7 +6,7 @@
 <title>Drive Peek</title>
 <meta name="description" content="Xem thư mục Google Drive được chia sẻ, kèm ảnh xem trước bên trong từng thư mục.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%231a73e8' d='M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z'/%3E%3Ccircle cx='12' cy='13' r='3.2' fill='%23fff'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=20261231c">
+<link rel="stylesheet" href="style.css?v=20261231d">
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -132,6 +132,7 @@
     <span id="v3Count" class="lb-count"></span>
     <button id="v3Sync" class="lb-pill sync" hidden>🔗 Đồng bộ vN</button>
     <button id="v3All" class="lb-pill" title="Tải và ghép tất cả các phần vào một cảnh">🧩 Ghép tất cả</button>
+    <button id="v3Point" class="lb-pill" aria-label="Trỏ xem tên" aria-pressed="false" title="Bật rồi trỏ chuột vào phần nào thì phần đó sáng lên và hiện tên file STL">🏷<span> Trỏ xem tên</span></button>
     <button id="v3Spin" class="lb-btn" title="Tự xoay">⟳</button>
     <button id="v3Up" class="lb-btn" title="Đổi chiều đứng (khi mô hình bị nằm ngang hoặc lộn ngược)">⇅</button>
     <button id="v3Reset" class="lb-btn" title="Đặt lại góc nhìn">⌖</button>
@@ -141,6 +142,7 @@
   <div class="lb-stage v3-stage">
     <img id="v3Ph" class="v3-ph" alt="" hidden>
     <div id="v3Canvas" class="v3-canvas"></div>
+    <div id="v3Tip" class="v3-tip" hidden></div>
     <div id="v3Msg" class="v3-msg" hidden></div>
     <button class="lb-nav prev" id="v3Prev" aria-label="Phần trước">‹</button>
     <button class="lb-nav next" id="v3Next" aria-label="Phần sau">›</button>
@@ -153,10 +155,10 @@
   </div>
 </div>
 
-<script src="config.js?v=20261231c"></script>
-<script src="stl.js?v=20261231c"></script>
-<script src="local.js?v=20261231c"></script>
-<script src="dup.js?v=20261231c"></script>
-<script src="app.js?v=20261231c"></script>
+<script src="config.js?v=20261231d"></script>
+<script src="stl.js?v=20261231d"></script>
+<script src="local.js?v=20261231d"></script>
+<script src="dup.js?v=20261231d"></script>
+<script src="app.js?v=20261231d"></script>
 </body>
 </html>

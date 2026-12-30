@@ -6,7 +6,7 @@
   const SHORTCUT = 'application/vnd.google-apps.shortcut';
   const LIST_FIELDS = 'nextPageToken,files(id,name,mimeType,size,modifiedTime,thumbnailLink,hasThumbnail,iconLink,resourceKey,parents,shortcutDetails(targetId,targetMimeType,targetResourceKey))';
   // Ảnh xem trước trên ô thư mục: dò tối đa 3 tầng con, tối đa 30 thư mục con mỗi ô.
-  const VERSION = '20261231c'; // trùng với ?v= trong index.html
+  const VERSION = '20261231d'; // trùng với ?v= trong index.html
   const PREVIEW = { max: 12, depth: 3, calls: 30 };
   // "Xem nhanh": dò kỹ hơn để lấy hết ảnh trong thư mục.
   const FULL = { max: 500, depth: 6, calls: 400, stl: 400 };
@@ -1585,7 +1585,7 @@
   }
 
   // ---------- xem STL 3D ----------
-  const v3 = { list: [], index: 0, token: 0, session: 0, viewer: null, ctrl: null, title: '', folder: null, spin: store.get('dp_spin', false), rate: ['sfw', 'nsfw'].includes(store.get('dp_rate_mode')) ? store.get('dp_rate_mode') : 'all', sync: store.get('dp_sync', true) };
+  const v3 = { list: [], index: 0, token: 0, session: 0, viewer: null, ctrl: null, title: '', folder: null, spin: store.get('dp_spin', false), point: store.get('dp_point', false) === true, rate: ['sfw', 'nsfw'].includes(store.get('dp_rate_mode')) ? store.get('dp_rate_mode') : 'all', sync: store.get('dp_sync', true) };
   const v3El = $('#viewer3d');
   const sortStls = list => [...list].sort((a, b) => collator.compare(a.p || '', b.p || '') || collator.compare(a.name, b.name));
   const v3Msg = (text, err = false) => { const m = $('#v3Msg'); m.hidden = !text; m.textContent = text || ''; m.classList.toggle('err', err); };
@@ -1594,8 +1594,31 @@
   async function ensureViewer() {
     if (v3.viewer) return v3.viewer;
     v3.viewer = await STL.viewer($('#v3Canvas'));
+    paintPoint();
     return v3.viewer;
   }
+  // ---------- trỏ chuột để biết phần đó là file nào ----------
+  let tipK = null;
+  function showTip(i, x, y, color) {
+    const k = i == null ? null : v3.asm ? i : v3.index, tip = $('#v3Tip'), f = k == null ? null : v3.list[k];
+    if (k !== tipK) {
+      $('#v3Strip').querySelectorAll('.hot').forEach(b => b.classList.remove('hot'));
+      const row = k != null && stripBtnOf(k); if (row) row.classList.add('hot');
+      tipK = k;
+    }
+    tip.hidden = !f; if (!f) return;
+    const r = RATE_NAME[rate(k)];
+    tip.replaceChildren(el('i', { style: 'background:' + color }), el('span', {}, el('b', {}, f.name), el('small', {}, [f.p, fmtSize(f.size), r].filter(Boolean).join(' · '))));
+    // Nằm cạnh con trỏ; sát mép phải hoặc mép dưới thì lật sang phía kia.
+    const W = tip.parentNode.clientWidth, H = tip.parentNode.clientHeight, w = tip.offsetWidth, h = tip.offsetHeight;
+    const left = x + 16 + w > W - 8 ? x - w - 12 : x + 16, top = y + 18 + h > H - 8 ? y - h - 12 : y + 18;
+    tip.style.transform = `translate(${Math.max(8, left)}px, ${Math.max(8, top)}px)`;
+  }
+  function paintPoint() {
+    const b = $('#v3Point'); b.classList.toggle('on', v3.point); b.setAttribute('aria-pressed', String(v3.point));
+    if (v3.viewer) v3.viewer.hover(v3.point ? showTip : null);
+  }
+  $('#v3Point').addEventListener('click', () => { v3.point = !v3.point; store.set('dp_point', v3.point); paintPoint(); });
   function openStl(list, index, { title = '', folder = null, status = '', assemble = false } = {}) {
     closeLightbox();
     v3.asm = null; v3.list = list; v3.title = title; v3.folder = folder; v3.where = $('#crumbs').textContent; v3.token++; v3.session++;

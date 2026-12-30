@@ -183,7 +183,7 @@ window.STL = (() => {
         const d = to.sub(new THREE.Vector3(c.x, box.min.y, c.z)).applyQuaternion(back);
         u.ks.forEach(k => {
           let m = meshes.get(k);
-          if (used.has(k)) { m = new THREE.Mesh(m.geometry, m.material); copies.push(m); s.model.add(m); }
+          if (used.has(k)) { const from = m; m = new THREE.Mesh(m.geometry, m.material); m.userData.k = from.userData.k; copies.push(m); s.model.add(m); }
           used.add(k); m.position.copy(d);
         });
         const e = document.createElement('div'), b = document.createElement('b'), t = document.createElement('span');
@@ -227,16 +227,65 @@ window.STL = (() => {
       const n = Math.max(d / 100, (s.camera.far || 1) / 1e6);
       if (Math.abs(n - s.camera.near) > n * 0.05) { s.camera.near = n; s.camera.updateProjectionMatrix(); }
     };
-    const loop = () => { if (!active) return; controls.update(); clip(); renderer.render(s.scene, s.camera); if (tags.length) placeTags(); raf = requestAnimationFrame(loop); };
+    // ---------- trỏ chuột vào phần nào ----------
+    // Vẽ đúng 1 điểm ảnh dưới con trỏ, mỗi phần một màu mã số, rồi đọc lại: nhanh cả với mô hình hàng triệu mặt
+    // (dò bằng tia phải duyệt từng mặt, rê chuột sẽ giật).
+    let onHover = null, hot = null, ptr = null, pickAt = 0, moved = false, spot = null;
+    const pickMats = new Map(), px = new Uint8Array(4), clearWas = new THREE.Color();
+    function pick(x, y) {
+      const W = host.clientWidth, H = host.clientHeight; if (!W || !H) return null;
+      if (!spot) spot = new THREE.WebGLRenderTarget(1, 1);
+      const shown = s.model.children.filter(m => m.visible), was = shown.map(m => m.material), alpha = renderer.getClearAlpha();
+      renderer.getClearColor(clearWas);
+      shown.forEach((m, i) => {
+        const id = i + 1;
+        if (!pickMats.has(id)) { const c = new THREE.MeshBasicMaterial(); c.color.setRGB((id & 255) / 255, (id >> 8 & 255) / 255, (id >> 16 & 255) / 255); pickMats.set(id, c); }
+        m.material = pickMats.get(id);
+      });
+      s.camera.setViewOffset(W, H, Math.floor(x), Math.floor(y), 1, 1);
+      try {
+        renderer.setClearColor(0x000000, 0); renderer.setRenderTarget(spot); renderer.clear(); renderer.render(s.scene, s.camera);
+        renderer.readRenderTargetPixels(spot, 0, 0, 1, 1, px);
+      } finally {
+        renderer.setRenderTarget(null); renderer.setClearColor(clearWas, alpha);
+        s.camera.clearViewOffset(); shown.forEach((m, i) => { m.material = was[i]; });
+      }
+      const m = shown[(px[0] | px[1] << 8 | px[2] << 16) - 1];
+      return m ? m.userData.k : null;
+    }
+    const light = (k, on) => { const m = meshes.get(k); if (m) m.material.emissive.setHex(on ? 0x2f5fa8 : 0); };
+    function setHot(k) {
+      if (k !== hot) { light(hot, false); hot = k; light(hot, true); }
+      if (onHover) onHover(k, ptr && ptr.x, ptr && ptr.y, k == null ? '' : '#' + meshes.get(k).material.color.getHexString());
+    }
+    const track = e => {
+      if (!onHover) return;
+      const r = renderer.domElement.getBoundingClientRect();
+      ptr = { x: e.clientX - r.left, y: e.clientY - r.top }; moved = true;
+    };
+    const forget = () => { if (ptr || hot != null) { ptr = null; setHot(null); } };
+    // Đang kéo để xoay/dời thì tạm ẩn tên; trên màn hình cảm ứng thì chạm vào phần nào hiện tên phần đó.
+    let tap = null;
+    renderer.domElement.addEventListener('pointermove', e => { if (e.pointerType === 'touch') return; if (e.buttons) forget(); else track(e); });
+    renderer.domElement.addEventListener('pointerdown', e => { tap = e.isPrimary ? [e.clientX, e.clientY] : null; forget(); });
+    renderer.domElement.addEventListener('pointerup', e => { if (e.pointerType !== 'touch' || tap && Math.hypot(e.clientX - tap[0], e.clientY - tap[1]) < 8) track(e); });
+    renderer.domElement.addEventListener('pointerleave', e => { if (e.pointerType !== 'touch') forget(); });
+    // Dò tối đa 10 lần/giây khi rê, ~3 lần/giây khi con trỏ đứng yên (mô hình có thể đang tự xoay hoặc vừa đổi phần).
+    const hover = () => {
+      if (!onHover || !ptr) return;
+      const now = performance.now(); if (now - pickAt < (moved ? 100 : 300)) return;
+      pickAt = now; moved = false; setHot(pick(ptr.x, ptr.y));
+    };
+    const loop = () => { if (!active) return; controls.update(); clip(); hover(); renderer.render(s.scene, s.camera); if (tags.length) placeTags(); raf = requestAnimationFrame(loop); };
     loop();
     const meshes = new Map();
     return {
-      clear() { lay = null; vis.clear(); relayout(); disposeModel(s); meshes.clear(); scores.clear(); tris = 0; },
+      clear() { forget(); lay = null; vis.clear(); relayout(); disposeModel(s); meshes.clear(); scores.clear(); tris = 0; },
       add(buf, i = 0) {
         const g = parse(L, buf);
         scores.set(i, flatBottom(g));
         const mesh = new THREE.Mesh(g, material(L, i));
-        s.model.add(mesh); meshes.set(i, mesh);
+        mesh.userData.k = i; s.model.add(mesh); meshes.set(i, mesh);
         tris += triCount(g);
         applyOrient(); applyVis();
         return tris;
@@ -246,6 +295,8 @@ window.STL = (() => {
       get manual() { return manual; },
       setDown(d) { manual = d; applyOrient(); frame(L, s, aspect(), controls, !!lay); },
       newSet() { manual = null; hint = null; },
+      // Bật/tắt trỏ chuột: fn(phần | null, x, y, màu); null = tắt.
+      hover(fn) { if (!fn) forget(); onHover = fn; },
       has: i => meshes.has(i),
       setVisible(i, on) { vis.set(i, on); applyVis(); },
       frame() { resize(); frame(L, s, aspect(), controls, !!lay); },
