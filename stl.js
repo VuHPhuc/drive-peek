@@ -252,6 +252,40 @@ window.STL = (() => {
       // Xếp các mục cạnh nhau (null = trở lại như cũ). fmt: đổi [rộng, sâu, cao] ra chữ.
       layout(units, fmt = null) { lay = units && units.length ? units : null; layFmt = fmt; relayout(); applyVis(); this.frame(); },
       sizeOf: dims,
+      // Phần bề mặt của từng phần trong ks nằm sát bề mặt của phần f (0…1). Lấy mẫu mỗi phần 300 điểm,
+      // rồi quét các đỉnh của f đúng một lượt.
+      covers(f, ks) {
+        const all = new THREE.Box3();
+        for (const m of meshes.values()) { if (!m.geometry.boundingBox) m.geometry.computeBoundingBox(); all.union(m.geometry.boundingBox); }
+        const tol = all.getSize(new THREE.Vector3()).length() * 0.0008 || 1e-6, N = 300;
+        const cell = (x, y, z) => (x * 73856093) ^ (y * 19349663) ^ (z * 83492791), grid = new Map(), pts = [];
+        ks.forEach((k, g) => {
+          const P = meshes.get(k).geometry.attributes.position.array, n = P.length / 9;
+          for (let i = 0; i < N; i++) {
+            const o = Math.floor(i * n / N) * 9, p = [P[o], P[o + 1], P[o + 2], g, false], c = p.slice(0, 3).map(v => Math.floor(v / tol));
+            pts.push(p);
+            for (let x = -1; x < 2; x++) for (let y = -1; y < 2; y++) for (let z = -1; z < 2; z++) {
+              const h = cell(c[0] + x, c[1] + y, c[2] + z), e = grid.get(h);
+              if (e) e.push(p); else grid.set(h, [p]);
+            }
+          }
+        });
+        const F = meshes.get(f).geometry.attributes.position.array, t2 = tol * tol;
+        for (let i = 0; i < F.length; i += 3) {
+          const x = F[i], y = F[i + 1], z = F[i + 2], e = grid.get(cell(Math.floor(x / tol), Math.floor(y / tol), Math.floor(z / tol)));
+          if (e) for (const p of e) if (!p[4] && (p[0] - x) ** 2 + (p[1] - y) ** 2 + (p[2] - z) ** 2 <= t2) p[4] = true;
+        }
+        const out = ks.map(() => 0); for (const p of pts) if (p[4]) out[p[3]] += 1 / N;
+        return out;
+      },
+      // Phần khối bao của x nằm trong khối bao của y.
+      inside(x, y) {
+        const box = k => { const g = meshes.get(k).geometry; if (!g.boundingBox) g.computeBoundingBox(); return g.boundingBox; };
+        const p = box(x), q = box(y); if (p.isEmpty() || q.isEmpty()) return 0;
+        const vol = b => { const v = b.getSize(new THREE.Vector3()); return Math.max(v.x, 1e-6) * Math.max(v.y, 1e-6) * Math.max(v.z, 1e-6); };
+        const both = p.clone().intersect(q); return both.isEmpty() ? 0 : vol(both) / vol(p);
+      },
+      triangles: k => meshes.has(k) ? triCount(meshes.get(k).geometry) : 0,
       // Khối bao của hai cụm phần: iou = độ trùng (1 = trùng khít), within = phần của cụm nhỏ nằm trong cụm lớn.
       overlap(x, y) {
         const p = boxOf(x), q = boxOf(y); if (p.isEmpty() || q.isEmpty()) return { iou: 0, within: 0 };
