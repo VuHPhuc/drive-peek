@@ -36,6 +36,8 @@ Trang tĩnh, không có server: mọi request đi thẳng từ trình duyệt t�
 ## Tính năng mới
 
 - **Xem STL dạng 3D**: bấm vào file `.stl` để xoay (kéo chuột), zoom (cuộn), dời (chuột phải). Dòng dưới cùng ghi kích thước rộng × sâu × cao (mm). Nút **Ghép tất cả** tải mọi phần và đặt chung một cảnh để xem cả figure.
+- **Tìm phần**: ô trên cột phải lọc các phần theo tên file hoặc tên thư mục.
+- **Đế (base)** đứng riêng một nhóm, nhận theo tên file hoặc thư mục (base, stand, pedestal, đế…). Khi ghép: bấm tên đế để đổi đế, xem kích thước từng đế, hoặc **Đặt các đế cạnh nhau** để so cùng tỉ lệ.
 - **Ảnh đại diện từ STL**: folder không có ảnh nhưng có STL sẽ tự vẽ mô hình làm ảnh xem trước. Chỉ áp dụng cho file ≤ 40 MB; ảnh được lưu lại trong trình duyệt.
 - **Tìm theo tên**: gõ chữ vào ô trên cùng. Khi đã đăng nhập thì tìm trong toàn Drive; khi chỉ có API key thì tìm trong thư mục chia sẻ mở gần nhất.
 - **Nhãn**: ★ Yêu thích, Muốn in, Đã in cho từng folder. Lọc theo nhãn trên thanh công cụ; trang chủ có mục "Đã gắn nhãn".

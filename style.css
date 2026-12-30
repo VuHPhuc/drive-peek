@@ -390,15 +390,36 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 .v3d > .lb-top { grid-area: top; }
 .v3d > .v3-stage { grid-area: stage; }
 .v3d > .lb-status { grid-area: status; padding: 4px 12px 10px; }
-.v3-strip { grid-area: side; overflow-y: auto; overflow-x: hidden; padding: 4px 10px 14px 6px; display: flex; flex-direction: column; gap: 4px;
-  border-left: 1px solid rgba(255,255,255,.08); scrollbar-width: thin; overscroll-behavior: contain; }
+.v3-side { grid-area: side; min-height: 0; min-width: 0; display: flex; flex-direction: column; border-left: 1px solid rgba(255,255,255,.08); }
+.v3-find { position: relative; flex: none; padding: 4px 10px 8px 6px; }
+.v3-find input { width: 100%; height: 36px; padding: 0 56px 0 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,.2);
+  background: rgba(255,255,255,.07); color: #eee; font: inherit; font-size: 13px; color-scheme: dark; }
+.v3-find input::placeholder { color: #a5a5a5; }
+.v3-find input:focus { outline: 2px solid #a8c7fa; outline-offset: -1px; border-color: transparent; }
+.v3-find span { position: absolute; right: 38px; top: 14px; font-size: 12px; color: #aaa; pointer-events: none; }
+.v3-side.one .v3-find { display: none; }
+.v3-none { margin: 0; padding: 16px 12px; color: #aaa; font-size: 13px; text-align: center; flex: none; }
+.v3-strip { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 0 10px 14px 6px; display: flex; flex-direction: column; gap: 4px;
+  scrollbar-width: thin; overscroll-behavior: contain; }
+.v3-strip .nohit { display: none !important; }
+/* nhóm đế */
+.v3-strip .grp.base { border-color: rgba(168,199,250,.4); }
+.v3-strip .grp.base img { width: 60px; height: 45px; }
+.v3-strip .cmp-btn { width: 100%; min-height: 34px; margin-bottom: 3px; border-radius: 8px; border: 1px solid rgba(168,199,250,.5); background: transparent; color: #a8c7fa; font-size: 13px; cursor: pointer; }
+.v3-strip .cmp-btn:hover:not(:disabled) { background: rgba(168,199,250,.14); }
+.v3-strip .cmp-btn.on { background: #a8c7fa; border-color: #a8c7fa; color: #1b1c1f; font-weight: 600; }
+.v3-strip .cmp-btn:disabled, .v3-strip .chip:disabled { opacity: .5; cursor: default; }
+.v3-strip.cmp .grp:not(.base) { opacity: .4; }
+.v3-tags { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.v3-tags > div { position: absolute; left: 0; top: 0; text-align: center; font-size: 12px; color: #c4c7cc; text-shadow: 0 1px 3px #000; }
+.v3-tags b { display: block; color: #fff; font-size: 13px; overflow-wrap: anywhere; }
 .v3-strip button[data-k] { position: relative; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 4px 8px;
   border-radius: 8px; border: 1px solid transparent; background: rgba(255,255,255,.04); color: #ddd; cursor: pointer; text-align: left; opacity: .8; flex: none; }
 .v3-strip button[data-k]:hover { opacity: 1; background: rgba(255,255,255,.1); }
 .v3-strip button[data-k].active { opacity: 1; border-color: #a8c7fa; background: rgba(168,199,250,.14); }
 .v3-strip img { width: 44px; height: 36px; object-fit: contain; flex: none; order: -1; }
 .v3-strip .txt { display: flex; flex-direction: column; min-width: 0; flex: 1; }
-.v3-strip .nm { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.v3-strip .nm { font-size: 13px; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .v3-strip small { color: #999; font-size: 11px; }
 .v3-strip .eye, .v3-strip .solo { display: none; }
 .v3-strip.asm .eye { display: block; flex: none; width: 10px; height: 10px; border-radius: 50%; background: #81c995; order: -2; }
@@ -425,7 +446,9 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 @media (max-width: 720px) {
   .lightbox.v3d { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr) auto minmax(0, 36vh);
     grid-template-areas: "top" "stage" "status" "side"; }
-  .v3-strip { border-left: 0; border-top: 1px solid rgba(255,255,255,.08); padding: 6px 10px 12px; }
+  .v3-side { border-left: 0; border-top: 1px solid rgba(255,255,255,.08); }
+  .v3-find { padding: 6px 10px; }
+  .v3-strip { padding: 0 10px 12px; }
 }
 
 /* Điện thoại: ô tìm xuống dòng riêng để không đẩy mất nút ẩn ảnh và cài đặt. */

@@ -86,7 +86,7 @@ window.STL = (() => {
     return { scene, camera, model, holder };
   }
   // Đặt mô hình vào giữa và lùi camera cho vừa khung (nhìn chéo 3/4 từ phía trước).
-  function frame(L, s, aspect, controls) {
+  function frame(L, s, aspect, controls, row = false) {
     const { THREE } = L;
     s.holder.position.set(0, 0, 0);
     s.holder.updateMatrixWorld(true);
@@ -100,8 +100,18 @@ window.STL = (() => {
     const vfov = s.camera.fov * Math.PI / 180;
     const hfov = 2 * Math.atan(Math.tan(vfov / 2) * aspect);
     const radius = size.length() / 2;
-    const dist = radius / Math.sin(Math.min(vfov, hfov) / 2) * 0.92;
-    s.camera.position.copy(new THREE.Vector3(0.45, 0.25, 1).normalize().multiplyScalar(dist));
+    let dist = radius / Math.sin(Math.min(vfov, hfov) / 2) * 0.92;
+    const dir = (row ? new THREE.Vector3(0, 0.6, 1) : new THREE.Vector3(0.45, 0.25, 1)).normalize();
+    if (row) {
+      // Hàng so sánh rất dẹt: lùi vừa đủ để cả 8 góc khối bao nằm trong khung, chừa chỗ cho tên.
+      const right = new THREE.Vector3(1, 0, 0), up = new THREE.Vector3().crossVectors(dir, right), p = new THREE.Vector3();
+      dist = 0;
+      for (let i = 0; i < 8; i++) {
+        p.set(i & 1 ? size.x : -size.x, i & 2 ? size.y : -size.y, i & 4 ? size.z : -size.z).multiplyScalar(0.5);
+        dist = Math.max(dist, p.dot(dir) + 1.18 * Math.max(Math.abs(p.dot(right)) / Math.tan(hfov / 2), Math.abs(p.dot(up)) / Math.tan(vfov / 2)));
+      }
+    }
+    s.camera.position.copy(dir.multiplyScalar(dist));
     s.camera.near = dist / 200; s.camera.far = dist * 50;
     s.camera.aspect = aspect; s.camera.updateProjectionMatrix();
     s.camera.lookAt(0, 0, 0);
@@ -144,10 +154,59 @@ window.STL = (() => {
       controls.update();
     });
     const scores = new Map(); let manual = null, hint = null;
+    // Xếp cạnh nhau (so sánh đế): lay = [{ ks, label }], mỗi mục một ô, cùng tỉ lệ; phần khác tạm ẩn.
+    let lay = null, layFmt = null, tags = [];
+    const vis = new Map();
+    const tagBox = document.createElement('div'); tagBox.className = 'v3-tags'; host.append(tagBox);
+    const applyVis = () => { const inLay = lay && new Set(lay.flatMap(u => u.ks)); for (const [i, m] of meshes) m.visible = lay ? inLay.has(i) : vis.get(i) !== false; };
+    const boxOf = ks => {
+      const box = new THREE.Box3();
+      s.holder.updateMatrixWorld(true);
+      ks.forEach(i => { if (meshes.has(i)) box.expandByObject(meshes.get(i)); });
+      return box;
+    };
+    const dims = ks => { const b = boxOf(ks); if (b.isEmpty()) return null; const v = b.getSize(new THREE.Vector3()); return [v.x, v.z, v.y]; };
+    function relayout() {
+      for (const m of meshes.values()) m.position.set(0, 0, 0);
+      tags = []; tagBox.replaceChildren();
+      if (!lay) return;
+      s.holder.position.set(0, 0, 0);
+      const cells = lay.map(u => { const box = boxOf(u.ks); return { u, box, v: box.getSize(new THREE.Vector3()), c: box.getCenter(new THREE.Vector3()) }; });
+      const most = k => Math.max(...cells.map(x => x.v[k]));
+      const n = cells.length, cols = n <= 4 ? n : Math.ceil(Math.sqrt(n * 1.5));
+      const w = most('x') * 1.15, h = most('y') + most('z') * 0.6 + w * 0.2, back = s.model.quaternion.clone().invert();
+      cells.forEach(({ u, box, v, c }, i) => {
+        const to = new THREE.Vector3((i % cols) * w, -Math.floor(i / cols) * h, 0);
+        const d = to.sub(new THREE.Vector3(c.x, box.min.y, c.z)).applyQuaternion(back);
+        u.ks.forEach(k => meshes.get(k).position.copy(d));
+        const e = document.createElement('div'), b = document.createElement('b'), t = document.createElement('span');
+        b.textContent = u.label; t.textContent = layFmt ? layFmt([v.x, v.z, v.y]) : '';
+        e.append(b, t); tagBox.append(e); tags.push({ e, ks: u.ks });
+      });
+      for (const t of tags) t.box = boxOf(t.ks);
+    }
+    // Tên nằm ngay dưới từng mô hình, đi theo khi xoay/zoom.
+    const P = new THREE.Vector3();
+    const placeTags = () => {
+      const W = host.clientWidth, H = host.clientHeight;
+      for (const { e, box } of tags) {
+        let x0 = 1e9, x1 = -1e9, y1 = -1e9;
+        for (let i = 0; i < 8; i++) {
+          P.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).add(s.holder.position).project(s.camera);
+          const x = (P.x + 1) / 2 * W, y = (1 - P.y) / 2 * H;
+          x0 = Math.min(x0, x); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+        }
+        e.style.transform = `translate(${(x0 + x1) / 2}px, ${y1 + 6}px) translateX(-50%)`;
+        e.style.maxWidth = Math.max(90, x1 - x0) + 'px';
+      }
+    };
     const applyOrient = () => {
       const auto = pickDown([...scores.values()], hint);
       if ([...scores.values()].some(x => x && x.frac >= 0.12)) hint = auto; // nhớ cho các phần khác cùng bộ
+      const was = s.down;
       orient(L, s, manual || auto);
+      // Đang so sánh mà chiều đứng đổi thì xếp và căn khung lại; không đổi thì giữ nguyên góc đang nhìn.
+      if (lay && s.down !== was) { relayout(); frame(L, s, aspect(), controls, true); }
     };
     let active = true, raf = 0, tris = 0;
     const aspect = () => (host.clientWidth || 4) / (host.clientHeight || 3);
@@ -162,28 +221,31 @@ window.STL = (() => {
       const n = Math.max(d / 100, (s.camera.far || 1) / 1e6);
       if (Math.abs(n - s.camera.near) > n * 0.05) { s.camera.near = n; s.camera.updateProjectionMatrix(); }
     };
-    const loop = () => { if (!active) return; controls.update(); clip(); renderer.render(s.scene, s.camera); raf = requestAnimationFrame(loop); };
+    const loop = () => { if (!active) return; controls.update(); clip(); renderer.render(s.scene, s.camera); if (tags.length) placeTags(); raf = requestAnimationFrame(loop); };
     loop();
     const meshes = new Map();
     return {
-      clear() { disposeModel(s); meshes.clear(); scores.clear(); tris = 0; },
+      clear() { lay = null; vis.clear(); relayout(); disposeModel(s); meshes.clear(); scores.clear(); tris = 0; },
       add(buf, i = 0) {
         const g = parse(L, buf);
         scores.set(i, flatBottom(g));
         const mesh = new THREE.Mesh(g, material(L, i));
         s.model.add(mesh); meshes.set(i, mesh);
         tris += triCount(g);
-        applyOrient();
+        applyOrient(); applyVis();
         return tris;
       },
       // Chiều đứng: null = tự nhận; '-z' nghĩa là đáy nằm phía -Z (Z hướng lên)…
       get down() { return s.down; },
       get manual() { return manual; },
-      setDown(d) { manual = d; applyOrient(); frame(L, s, aspect(), controls); },
+      setDown(d) { manual = d; applyOrient(); frame(L, s, aspect(), controls, !!lay); },
       newSet() { manual = null; hint = null; },
       has: i => meshes.has(i),
-      setVisible(i, on) { const m = meshes.get(i); if (m) m.visible = on; },
-      frame() { resize(); frame(L, s, aspect(), controls); },
+      setVisible(i, on) { vis.set(i, on); applyVis(); },
+      frame() { resize(); frame(L, s, aspect(), controls, !!lay); },
+      // Xếp các mục cạnh nhau (null = trở lại như cũ). fmt: đổi [rộng, sâu, cao] ra chữ.
+      layout(units, fmt = null) { lay = units && units.length ? units : null; layFmt = fmt; relayout(); applyVis(); this.frame(); },
+      sizeOf: dims,
       // Kích thước các phần đang hiện, theo chiều đứng hiện tại: [rộng, sâu, cao]. STL không ghi đơn vị, thông lệ là mm.
       size() {
         const box = new THREE.Box3();

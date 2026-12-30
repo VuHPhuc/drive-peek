@@ -6,7 +6,7 @@
   const SHORTCUT = 'application/vnd.google-apps.shortcut';
   const LIST_FIELDS = 'nextPageToken,files(id,name,mimeType,size,modifiedTime,thumbnailLink,hasThumbnail,iconLink,resourceKey,parents,shortcutDetails(targetId,targetMimeType,targetResourceKey))';
   // Ảnh xem trước trên ô thư mục: dò tối đa 3 tầng con, tối đa 30 thư mục con mỗi ô.
-  const VERSION = '20261225a'; // trùng với ?v= trong index.html
+  const VERSION = '20261230a'; // trùng với ?v= trong index.html
   const PREVIEW = { max: 12, depth: 3, calls: 30 };
   // "Xem nhanh": dò kỹ hơn để lấy hết ảnh trong thư mục.
   const FULL = { max: 500, depth: 6, calls: 400, stl: 400 };
@@ -1598,7 +1598,8 @@
   }
   function openStl(list, index, { title = '', folder = null, status = '', assemble = false } = {}) {
     closeLightbox();
-    v3.list = list; v3.title = title; v3.folder = folder; v3.token++; v3.session++;
+    v3.asm = null; v3.list = list; v3.title = title; v3.folder = folder; v3.token++; v3.session++;
+    $('#v3Find').value = '';
     $('#v3Name').textContent = title; $('#v3Path').textContent = ''; $('#v3Count').textContent = ''; v3Msg(''); v3Status('');
     v3El.hidden = false; document.body.style.overflow = 'hidden'; pushView();
     if (v3.viewer) { v3.viewer.setActive(true); v3.viewer.newSet(); }
@@ -1632,37 +1633,158 @@
   function stripBtn(f, i, label) {
     const b = el('button', { type: 'button', 'data-k': i, title: [f.p, f.name].filter(Boolean).join(' / '), onclick: () => (v3.asm ? toggleAsm(i) : showStl(i)) },
       el('span', { class: 'eye' }),
-      el('span', { class: 'txt' }, el('span', { class: 'nm' }, label || f.name.replace(/\.stl$/i, '')), el('small', {}, fmtSize(f.size))),
+      el('span', { class: 'txt' }, el('span', { class: 'nm' }, (label || f.name.replace(/\.stl$/i, '')).split(/(?<=_)/).flatMap(x => [x, el('wbr')])), el('small', {}, fmtSize(f.size))),
       el('span', { class: 'solo', title: 'Xem riêng phần này', onclick: e => { e.stopPropagation(); showStl(i); } }, '🔍'));
     // Có sẵn ảnh thu nhỏ thì hiện kèm (không tải thêm gì).
     idbGet(thumbKey(f)).then(url => { if (url) b.prepend(el('img', { src: url, alt: '' })); });
     return b;
   }
   const stripBtnOf = k => $('#v3Strip').querySelector(`button[data-k="${k}"]`);
+  // ---------- phần đế ----------
+  // Nhận ra đế theo tên file hoặc tên thư mục: Oshino_Base_Donut, base01, Display Stand, "đế tròn"…
+  // Bỏ qua hair_base (gốc tóc) và "base version"/"base body" (bản cơ bản).
+  const BASE_WORD = /^(base|bases|stand|pedestal|plinth|podium|diorama)$/;
+  const NOT_BEFORE = /^(hair|head|face|neck|body|torso|chest|arm|hand|leg|foot|wing|tail|ear|horn|weapon|sword|gun)s?$/;
+  const NOT_AFTER = /^(ver|version|model|mesh|body|figure|character|color|colour|size)$/;
+  function baseName(s) {
+    if (/(^|[^\p{L}])(đế|bệ)(?!\p{L})/iu.test(s.normalize('NFC'))) return true;
+    const w = fold(s.replace(/\.stl$/i, '').replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2')).split(/[^a-z]+/).filter(Boolean);
+    return w.some((x, i) => BASE_WORD.test(x) && !(i && NOT_BEFORE.test(w[i - 1])) && !(w[i + 1] && NOT_AFTER.test(w[i + 1])));
+  }
+  const isBase = f => baseName(f.name) || (f.p || '').split(' / ').some(baseName);
+  const bare = f => f.name.replace(/\.stl$/i, '');
+  // Trùng tên file ở nhiều thư mục thì ghi kèm thư mục.
+  const fullLabel = k => { const f = v3.list[k], n = bare(f); return f.p && v3.list.some((g, j) => j !== k && bare(g) === n) ? f.p.split(' / ').pop() + ' / ' + n : n; };
+  // Bỏ đoạn đầu/đuôi giống nhau: Oshino_Base_Donut, Oshino_Base_sweet → Donut, sweet.
+  function shortLabels(ks) {
+    const full = ks.map(fullLabel), t = full.map(n => n.split(/[_\-\s]+/));
+    const same = at => t.every(x => x.length && at(x).toLowerCase() === at(t[0]).toLowerCase());
+    if (t.length > 1) { while (t.every(x => x.length) && same(x => x[0])) t.forEach(x => x.shift()); while (t.every(x => x.length) && same(x => x.at(-1))) t.forEach(x => x.pop()); }
+    return t.map((x, i) => x.join(' ') || (t.length > 1 ? 'gốc' : full[i]));
+  }
+  // Mỗi mục để so sánh: một file đế, hoặc cả cụm đế trong một bộ thay thế (thư mục).
+  function baseUnits(a) {
+    const by = new Map();
+    v3.list.forEach((f, k) => {
+      if (!isBase(f)) return;
+      const sk = a && a.setOf.get(k), opt = sk == null ? null : optOf(a, k), key = opt == null ? 'f' + k : `s${sk} / ${opt}`;
+      if (!by.has(key)) by.set(key, { ks: [], label: opt == null ? fullLabel(k) : opt });
+      by.get(key).ks.push(k);
+    });
+    return [...by.values()];
+  }
+  const freeBases = a => v3.list.map((f, k) => k).filter(k => isBase(v3.list[k]) && !(a && a.setOf.has(k)));
+  const baseReady = a => !!a.viewer && v3.list.every((f, k) => !isBase(f) || a.viewer.has(k) || a.failed.has(k));
+  const mmText = v => v ? v.map(x => x.toLocaleString('vi-VN', { maximumFractionDigits: x < 100 ? 1 : 0 })).join(' × ') + ' mm' : '';
+  function baseTools(a) {
+    const ks = freeBases(a), out = [];
+    if (a && ks.length > 1 && ks.length <= 10) {
+      const names = shortLabels(ks);
+      const oneOf = a.groupOf.has(ks[0]) && ks.every(k => a.groupOf.get(k) === a.groupOf.get(ks[0]));
+      out.push(el('div', { class: 'chips' },
+        oneOf ? null : el('button', { type: 'button', class: 'chip', 'data-base': 'all', onclick: () => onlyBase(null) }, 'Tất cả'),
+        ks.map((k, i) => el('button', { type: 'button', class: 'chip', 'data-base': k, title: 'Chỉ hiện ' + bare(v3.list[k]), onclick: () => onlyBase(k) }, names[i]))));
+    }
+    if (baseUnits(a).length > 1) out.push(el('button', { type: 'button', class: 'cmp-btn', id: 'v3Cmp',
+      onclick: () => (v3.asm ? setCompare(!v3.asm.cmp) : assembleAll({ cmp: true })) }, '⇔ Đặt các đế cạnh nhau'));
+    return out;
+  }
+  // Chỉ hiện một đế (null = hiện tất cả), phần còn lại của mô hình giữ nguyên.
+  function onlyBase(k) {
+    const a = v3.asm; if (!a || !a.viewer) return;
+    setCompare(false);
+    if (k != null && a.groupOf.has(k)) a.pick.set(a.groupOf.get(k), k);
+    for (const j of freeBases(a)) {
+      if (!a.viewer.has(j)) continue;
+      const g = a.groupOf.get(j);
+      setOn(j, k == null ? (g == null ? !a.rival.has(j) : a.pick.get(g) === j) : j === k);
+    }
+    asmStatus(k == null ? '' : 'Đang xem với đế: ' + bare(v3.list[k]));
+  }
+  function setCompare(on) {
+    const a = v3.asm; if (!a || !a.viewer || !!a.cmp === on || (on && !baseReady(a))) return;
+    a.cmp = on;
+    const units = on ? baseUnits(a).map(u => ({ ...u, ks: u.ks.filter(k => a.viewer.has(k)) })).filter(u => u.ks.length) : null;
+    // Đang so sánh thì ngừng tự xoay, kẻo các đế che nhau.
+    a.viewer.spin(!on && v3.spin);
+    a.viewer.layout(units, mmText);
+    $('#v3Strip').classList.toggle('cmp', on);
+    paintBases(); asmStatus();
+  }
+  function paintBases() {
+    const a = v3.asm, strip = $('#v3Strip'); if (!a || !strip.classList.contains('asm')) return;
+    const free = freeBases(a), on = free.filter(k => a.on.get(k));
+    strip.querySelectorAll('[data-base]').forEach(c => {
+      const b = c.dataset.base;
+      c.classList.toggle('on', !a.cmp && (b === 'all' ? on.length > 1 && on.length === free.length : on.length === 1 && on[0] === +b));
+      c.disabled = b !== 'all' && !(a.viewer && a.viewer.has(+b));
+    });
+    const btn = $('#v3Cmp');
+    if (btn) { btn.disabled = !baseReady(a); btn.classList.toggle('on', !!a.cmp); btn.textContent = a.cmp ? '✕ Thôi so sánh' : btn.disabled ? 'Đang tải các đế…' : '⇔ Đặt các đế cạnh nhau'; }
+    if (a.viewer) v3.list.forEach((f, k) => {
+      const c = isBase(f) && a.viewer.has(k) && stripBtnOf(k);
+      if (c) { c.querySelector('small').textContent = [fmtSize(f.size), mmText(a.viewer.sizeOf([k])).replace(/ /g, '\u00a0')].filter(Boolean).join(' · '); }
+    });
+  }
+
+  // ---------- tìm trong cột phần ----------
+  function applyFind() {
+    const q = fold($('#v3Find').value).split(/[^a-z\d]+/).filter(Boolean), strip = $('#v3Strip');
+    let hit = 0; const rows = strip.querySelectorAll('button[data-k]');
+    rows.forEach(b => {
+      const f = v3.list[+b.dataset.k], hay = fold([f.p, bare(f), isBase(f) ? 'base đế' : ''].join(' '));
+      const ok = q.every(w => hay.includes(w));
+      b.classList.toggle('nohit', !ok); if (ok) hit++;
+    });
+    strip.classList.toggle('finding', q.length > 0);
+    strip.querySelectorAll('.grp').forEach(g => g.classList.toggle('nohit', q.length > 0 && !g.querySelector('button[data-k]:not(.nohit)')));
+    $('#v3FindN').textContent = q.length ? `${hit}/${v3.list.length}` : '';
+    $('#v3None').hidden = !q.length || hit > 0;
+  }
+  const finding = () => !!$('#v3Find').value.trim();
+  $('#v3Find').addEventListener('input', () => {
+    // Đang tìm thì liệt kê cả các bộ thay thế không được chọn, nên phải dựng lại cột khi bắt đầu/kết thúc tìm.
+    if (v3.asm && v3.asm.sets.size && finding() !== !!v3.asm.wide) buildV3Strip(true); else applyFind();
+    $('#v3Strip').scrollTop = 0;
+  });
+
   const sec = (label, kids, cls = '', title = '') => el('section', { class: 'grp ' + cls }, el('div', { class: 'glabel', title }, label), kids);
   // Cột bên phải. Khi ghép (v3.asm): bộ thay thế (thư mục) → nhóm phiên bản → phần còn lại.
   function buildV3Strip(grouped = false) {
     const strip = $('#v3Strip'), list = v3.list, a = grouped ? v3.asm : null;
     strip.classList.toggle('asm', !!a);
+    strip.classList.toggle('cmp', !!(a && a.cmp));
+    if (a) a.wide = finding();
     const out = [];
+    // Đế luôn đứng riêng một nhóm ở đầu (đế thuộc bộ thay thế thì nằm trong bộ của nó).
+    const bases = freeBases(a), inBase = new Set(bases), tools = baseTools(a);
+    if (bases.length || tools.length) out.push(sec(bases.length > 1 ? `Đế (base) · ${bases.length}` : 'Đế (base)',
+      [...tools, ...bases.map(k => stripBtn(list[k], k, fullLabel(k)))], 'base'));
     if (!a) {
       // Xem từng phần: chia theo thư mục con nếu có nhiều thư mục.
-      const paths = [...new Set(list.map(f => f.p || ''))];
-      if (paths.length < 2) out.push(...list.map((f, k) => stripBtn(f, k)));
-      else for (const pth of paths) out.push(sec(pth || 'Thư mục gốc', list.map((f, k) => (f.p || '') === pth ? stripBtn(f, k) : null).filter(Boolean)));
+      const others = list.map((f, k) => k).filter(k => !inBase.has(k));
+      const paths = [...new Set(others.map(k => list[k].p || ''))];
+      const rows = ks => ks.map(k => stripBtn(list[k], k));
+      if (paths.length > 1) for (const pth of paths) out.push(sec(pth || 'Thư mục gốc', rows(others.filter(k => (list[k].p || '') === pth))));
+      else if (out.length && others.length) out.push(sec('Phần khác', rows(others), 'rest'));
+      else out.push(...rows(others));
     } else {
       for (const [key, st] of a.sets) {
         const chips = el('div', { class: 'chips' }, [...st.options].map(([opt, ks]) =>
           el('button', { type: 'button', class: 'chip' + (opt === st.pick ? ' on' : ''), onclick: () => chooseSet(key, opt) }, opt, el('small', {}, ` ${ks.length}`))));
-        out.push(sec(st.label, [chips, ...st.options.get(st.pick).map(k => stripBtn(list[k], k))], 'set', 'Các bộ thay thế — chỉ hiện một bộ'));
+        const rows = a.wide ? [...st.options].flatMap(([opt, ks]) => ks.map(k => stripBtn(list[k], k, `${opt} / ${bare(list[k])}`))) : st.options.get(st.pick).map(k => stripBtn(list[k], k));
+        out.push(sec(st.label, [chips, ...rows], 'set', 'Các bộ thay thế — chỉ hiện một bộ'));
       }
-      for (const [key, ks] of a.groups) out.push(sec(key, ks.map(k => stripBtn(list[k], k, verLabel(list[k].name, key))), 'ver', 'Các phiên bản — chỉ hiện một'));
-      const rest = list.map((f, k) => (a.setOf.has(k) || a.groupOf.has(k)) ? null : stripBtn(f, k)).filter(Boolean);
+      for (const [key, ks] of a.groups) if (!inBase.has(ks[0])) out.push(sec(key, ks.map(k => stripBtn(list[k], k, verLabel(list[k].name, key))), 'ver', 'Các phiên bản — chỉ hiện một'));
+      const rest = list.map((f, k) => (a.setOf.has(k) || a.groupOf.has(k) || inBase.has(k)) ? null : stripBtn(f, k)).filter(Boolean);
       if (rest.length) out.push(sec(out.length ? 'Phần khác' : 'Các phần', rest, 'rest'));
     }
     strip.replaceChildren(...out);
-    if (a) strip.querySelectorAll('button[data-k]').forEach(c => paintBtn(+c.dataset.k, c));
+    if (a) { strip.querySelectorAll('button[data-k]').forEach(c => paintBtn(+c.dataset.k, c)); paintBases(); }
     const n = list.length;
+    $('#v3Side').classList.toggle('one', n < 2);
+    $('#v3Find').placeholder = `Tìm trong ${n} phần…`;
+    applyFind();
     $('#v3All').hidden = n < 2;
     $('#v3Prev').hidden = $('#v3Next').hidden = n < 2;
     setHref($('#v3Open'), v3.folder ? driveFolderUrl(v3.folder.id) : (list[0] ? driveFileUrl(list[0].id) : null));
@@ -1688,7 +1810,7 @@
   // "45 × 38 × 120 mm (rộng × sâu × cao)"
   function sizeText(viewer) {
     const v = viewer && viewer.size(); if (!v) return '';
-    return v.map(x => x.toLocaleString('vi-VN', { maximumFractionDigits: x < 100 ? 1 : 0 })).join(' × ') + ' mm (rộng × sâu × cao)';
+    return mmText(v) + ' (rộng × sâu × cao)';
   }
   async function prepare() {
     if (v3.ctrl) v3.ctrl.abort();
@@ -1739,7 +1861,8 @@
   }
   // Tải lần lượt mọi phần và đặt chung một cảnh: file tách từ cùng một mô hình
   // thường giữ nguyên vị trí, nên sẽ thấy cả figure đã ghép.
-  async function assembleAll() {
+  // cmp: tải các đế trước, xong thì đặt cạnh nhau luôn.
+  async function assembleAll({ cmp = false } = {}) {
     const list = v3.list, n = list.length; if (!n) return;
     const total = list.reduce((s, f) => s + (f.size || 0), 0);
     if (total > 600 * 2 ** 20 && !confirm(`Ghép ${n} phần sẽ tải khoảng ${fmtSize(total)}. Tiếp tục?`)) return;
@@ -1761,7 +1884,7 @@
     v3.asm.viewer = viewer;
     // Tải trước các phần sẽ hiện; bản thay thế đang ẩn tải sau.
     const wantsOn = k => { const sk = setOf.get(k); if (sk) return sets.get(sk).options.get(sets.get(sk).pick).includes(k); const g = groupOf.get(k); return g == null || pick.get(g) === k; };
-    const order = list.map((f, k) => k).sort((x, y) => wantsOn(y) - wantsOn(x) || x - y);
+    const order = list.map((f, k) => k).sort((x, y) => (cmp ? isBase(list[y]) - isBase(list[x]) : 0) || wantsOn(y) - wantsOn(x) || x - y);
     // Tải 3 phần cùng lúc; phần nào xong trước thì đặt vào cảnh trước.
     let done = 0, tris = 0, failed = 0, framed = false;
     const got = new Array(n).fill(0);
@@ -1776,20 +1899,36 @@
         got[k] = buf.byteLength;
         tris = viewer.add(buf, k); done++;
         placeVariant(k);
-        if (!framed || done === n || done % 4 === 0) { viewer.frame(); framed = true; }
+        paintBases();
+        if (cmp && baseReady(v3.asm)) { cmp = false; setCompare(true); }
+        if (!v3.asm.cmp && (!framed || done === n || done % 4 === 0)) { viewer.frame(); framed = true; }
+        if (isBase(f) && f.size <= 80 * MB) baseThumb(f, k, buf, tok);
         report();
       } catch (e) {
         if (isAbort(e) || tok !== v3.token) return;
-        failed++; v3.asm.failed.add(k); paintBtn(k);
+        failed++; v3.asm.failed.add(k); paintBtn(k); paintBases();
       }
     })));
     if (tok !== v3.token) return;
     // Nhóm mà bản mặc định tải lỗi: hiện bản đầu tiên tải được.
     for (const [, ks] of groups) if (!ks.some(k => v3.asm.on.get(k))) { const k = ks.find(x => viewer.has(x)); if (k != null) setOn(k, true); }
-    viewer.frame();
+    if (!v3.asm.cmp) viewer.frame();
     v3Msg('');
     v3.asm.summary = `Đã ghép ${done}/${n} phần · ${tris.toLocaleString('vi-VN')} tam giác${failed ? ` · ${failed} phần lỗi` : ''}`;
     asmStatus();
+  }
+
+  // Ảnh nhỏ của từng đế trong cột, để nhìn là phân biệt được. Vẽ lần lượt cho đỡ khựng.
+  let baseThumbQ = Promise.resolve();
+  function baseThumb(f, k, buf, tok) {
+    baseThumbQ = baseThumbQ.then(async () => {
+      const key = thumbKey(f);
+      if (tok !== v3.token || await idbGet(key)) return;
+      const url = await STL.thumb(buf);
+      idbPut(key, url); thumbMem.set(key, Promise.resolve(url));
+      const b = tok === v3.token && stripBtnOf(k);
+      if (b && !b.querySelector('img')) b.prepend(el('img', { src: url, alt: '' }));
+    }).catch(() => {});
   }
 
   // ---------- bản thay thế ----------
@@ -1861,6 +2000,7 @@
   const optOf = (a, k) => { const st = a.sets.get(a.setOf.get(k)); for (const [opt, ks] of st.options) if (ks.includes(k)) return opt; };
   function chooseSet(key, opt) {
     const a = v3.asm, st = a.sets.get(key); if (!st) return;
+    setCompare(false);
     st.pick = opt;
     for (const [o, ks] of st.options) ks.forEach(k => { if (a.viewer && a.viewer.has(k)) setOn(k, o === opt, true); });
     buildV3Strip(true);
@@ -1878,7 +2018,7 @@
   }
   function setOn(k, on) {
     const a = v3.asm; a.on.set(k, on); a.viewer.setVisible(k, on);
-    paintBtn(k);
+    paintBtn(k); if (isBase(v3.list[k])) paintBases();
   }
   // Phần mới tải xong.
   function placeVariant(k) {
@@ -1911,6 +2051,11 @@
   // Bấm một phần khi đang ghép.
   function toggleAsm(k) {
     const a = v3.asm; if (!a || !a.viewer || !a.viewer.has(k)) return;
+    if (a.cmp) {
+      // Đang so sánh: bấm một đế = quay lại mô hình với đế đó; bấm phần khác = chỉ quay lại.
+      if (!isBase(v3.list[k])) return setCompare(false);
+      return a.setOf.has(k) ? chooseSet(a.setOf.get(k), optOf(a, k)) : onlyBase(k);
+    }
     const key = a.groupOf.get(k);
     if (a.on.get(k)) { setOn(k, false); asmStatus(); return; }
     if (a.setOf.has(k)) { const sk = a.setOf.get(k), o = optOf(a, k); if (a.sets.get(sk).pick !== o) return chooseSet(sk, o); setOn(k, true); asmStatus(); return; }
@@ -1945,6 +2090,7 @@
   }
   function asmStatus(extra = '') {
     const a = v3.asm; if (!a) return;
+    if (a.cmp) return v3Status('So sánh đế, cùng một tỉ lệ · số đo: rộng × sâu × cao · bấm một đế ở cột phải để xem mô hình với đế đó');
     const nOff = [...a.on.values()].filter(on => !on).length;
     v3Status([a.summary ? sizeText(a.viewer) : '', a.summary || '', extra, nOff ? `${nOff} phần đang ẩn` : '',
       'Bấm từng phần ở cột phải để ẩn/hiện hoặc đổi bản · 🔍 xem riêng · ⌖ căn lại khung'].filter(Boolean).join(' · '));
@@ -1985,13 +2131,20 @@
     const vw = v3.viewer; if (!vw) return;
     const next = UP_ORDER[(UP_ORDER.indexOf(vw.manual) + 1) % UP_ORDER.length];
     vw.setDown(next);
-    v3Status((next ? `Chiều đứng: ${UP_NAME[next]} (bấm ⇅ tiếp để đổi)` : `Chiều đứng: tự nhận (${UP_NAME[vw.down] || ''})`) + ' · ' + sizeText(vw));
+    paintBases();
+    v3Status((next ? `Chiều đứng: ${UP_NAME[next]} (bấm ⇅ tiếp để đổi)` : `Chiều đứng: tự nhận (${UP_NAME[vw.down] || ''})`) + (v3.asm && v3.asm.cmp ? '' : ' · ' + sizeText(vw)));
   };
   $('#v3Spin').onclick = () => { v3.spin = !v3.spin; store.set('dp_spin', v3.spin); if (v3.viewer) v3.viewer.spin(v3.spin); $('#v3Spin').classList.toggle('on', v3.spin); };
   $('#v3Spin').classList.toggle('on', v3.spin);
   document.addEventListener('keydown', e => {
     if (v3El.hidden) return;
-    if (e.key === 'Escape') closeStlUI();
+    if (e.target.id === 'v3Find') {
+      if (e.key !== 'Escape') return;
+      if (e.target.value) { e.target.value = ''; e.target.dispatchEvent(new Event('input')); } else e.target.blur();
+      e.preventDefault(); return;
+    }
+    if (e.key === 'Escape' && v3.asm && v3.asm.cmp) setCompare(false);
+    else if (e.key === 'Escape') closeStlUI();
     else if (e.key === 'ArrowLeft') showStl(v3.index - 1);
     else if (e.key === 'ArrowRight') showStl(v3.index + 1);
   });
