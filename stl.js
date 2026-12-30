@@ -174,11 +174,11 @@ window.STL = (() => {
       tags = []; tagBox.replaceChildren();
       if (!lay) return;
       s.holder.position.set(0, 0, 0);
-      const cells = lay.map(u => { const box = boxOf(u.ks); return { u, box, v: box.getSize(new THREE.Vector3()), c: box.getCenter(new THREE.Vector3()) }; });
+      const cells = lay.map(u => { const box = boxOf(u.ks); return { u, box, own: dims(u.own || u.ks), v: box.getSize(new THREE.Vector3()), c: box.getCenter(new THREE.Vector3()) }; });
       const most = k => Math.max(...cells.map(x => x.v[k]));
       const n = cells.length, cols = n <= 4 ? n : Math.ceil(Math.sqrt(n * 1.5));
       const w = most('x') * 1.15, h = most('y') + most('z') * 0.6 + w * 0.2, back = s.model.quaternion.clone().invert();
-      cells.forEach(({ u, box, v, c }, i) => {
+      cells.forEach(({ u, box, own, c }, i) => {
         const to = new THREE.Vector3((i % cols) * w, -Math.floor(i / cols) * h, 0);
         const d = to.sub(new THREE.Vector3(c.x, box.min.y, c.z)).applyQuaternion(back);
         u.ks.forEach(k => {
@@ -187,7 +187,7 @@ window.STL = (() => {
           used.add(k); m.position.copy(d);
         });
         const e = document.createElement('div'), b = document.createElement('b'), t = document.createElement('span');
-        b.textContent = u.label; t.textContent = layFmt ? layFmt([v.x, v.z, v.y]) : '';
+        b.textContent = u.label; t.textContent = layFmt ? layFmt(own) : '';
         e.append(b, t); tagBox.append(e); tags.push({ e, box: box.clone().translate(d.clone().applyQuaternion(s.model.quaternion)) });
       });
     }
@@ -252,12 +252,12 @@ window.STL = (() => {
       // Xếp các mục cạnh nhau (null = trở lại như cũ). fmt: đổi [rộng, sâu, cao] ra chữ.
       layout(units, fmt = null) { lay = units && units.length ? units : null; layFmt = fmt; relayout(); applyVis(); this.frame(); },
       sizeOf: dims,
-      // Độ trùng khối bao của hai cụm phần (0 = rời nhau, 1 = trùng khít).
+      // Khối bao của hai cụm phần: iou = độ trùng (1 = trùng khít), within = phần của cụm nhỏ nằm trong cụm lớn.
       overlap(x, y) {
-        const p = boxOf(x), q = boxOf(y); if (p.isEmpty() || q.isEmpty()) return 0;
+        const p = boxOf(x), q = boxOf(y); if (p.isEmpty() || q.isEmpty()) return { iou: 0, within: 0 };
         const vol = b => { const v = b.getSize(new THREE.Vector3()); return Math.max(v.x, 1e-6) * Math.max(v.y, 1e-6) * Math.max(v.z, 1e-6); };
         const both = p.clone().intersect(q), i = both.isEmpty() ? 0 : vol(both);
-        return i / (vol(p) + vol(q) - i);
+        return { iou: i / (vol(p) + vol(q) - i), within: i / Math.min(vol(p), vol(q)) };
       },
       // Kích thước các phần đang hiện, theo chiều đứng hiện tại: [rộng, sâu, cao]. STL không ghi đơn vị, thông lệ là mm.
       size() {

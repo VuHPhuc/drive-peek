@@ -39,7 +39,7 @@ Trang tĩnh, không có server: mọi request đi thẳng từ trình duyệt t�
 - **Tìm phần**: ô trên cột phải lọc các phần theo tên file hoặc tên thư mục.
 - **Đế (base)** đứng riêng một nhóm, nhận theo tên file hoặc thư mục (base, stand, pedestal, đế…). Khi ghép: bấm tên đế để đổi đế, xem kích thước từng đế, hoặc **Đặt các đế cạnh nhau** để so cùng tỉ lệ.
 - **Lọc SFW / NSFW** khi ghép: chọn *Tất cả*, *SFW* hoặc *NSFW* ở đầu cột phải. Nhãn nhận theo tên file/thư mục (sfw, nsfw, nude, naked…). Tên không ghi thì đoán theo số thứ tự (Torso01 = SFW, các số sau = NSFW, có dấu **?**), chỉ khi thư mục ghi "SFW-NSFW". Bấm vào nhãn trên từng phần để sửa: SFW → NSFW → chung → tự nhận; nhớ trên máy này.
-- **Bản thay thế đánh số** (Torso01…Torso04, Breasts01…): chỉ hiện một bản, không còn chồng lên nhau. **Đặt các bản cạnh nhau** để so như đế; **So sánh SFW | NSFW** đặt cả hai mô hình cạnh nhau cùng tỉ lệ.
+- **Version đánh số** (Torso01…04, Head01…05, HairBack01…): các bản nằm chồng cùng một chỗ thì chỉ hiện một. Phần không có version (tay, chân…) dùng chung cho mọi bản; arm1/arm2 (trái/phải) và các mảnh rời vẫn hiện đủ. Thư mục chỉ ghi tên bộ phận (Arms, Heads, Base, Props…) cũng là phần chung. **Đặt các bản cạnh nhau** để so như đế; **So sánh SFW | NSFW** đặt cả hai mô hình cạnh nhau cùng tỉ lệ.
 - **Ảnh đại diện từ STL**: folder không có ảnh nhưng có STL sẽ tự vẽ mô hình làm ảnh xem trước. Chỉ áp dụng cho file ≤ 40 MB; ảnh được lưu lại trong trình duyệt.
 - **Tìm theo tên**: gõ chữ vào ô trên cùng. Khi đã đăng nhập thì tìm trong toàn Drive; khi chỉ có API key thì tìm trong thư mục chia sẻ mở gần nhất.
 - **Nhãn**: ★ Yêu thích, Muốn in, Đã in cho từng folder. Lọc theo nhãn trên thanh công cụ; trang chủ có mục "Đã gắn nhãn".
