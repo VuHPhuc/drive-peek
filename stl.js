@@ -155,7 +155,8 @@ window.STL = (() => {
     });
     const scores = new Map(); let manual = null, hint = null;
     // Xếp cạnh nhau (so sánh đế): lay = [{ ks, label }], mỗi mục một ô, cùng tỉ lệ; phần khác tạm ẩn.
-    let lay = null, layFmt = null, tags = [];
+    // Phần có mặt ở nhiều ô thì các ô sau dùng bản sao (chung hình học, không tốn thêm bộ nhớ đáng kể).
+    let lay = null, layFmt = null, tags = [], copies = [];
     const vis = new Map();
     const tagBox = document.createElement('div'); tagBox.className = 'v3-tags'; host.append(tagBox);
     const applyVis = () => { const inLay = lay && new Set(lay.flatMap(u => u.ks)); for (const [i, m] of meshes) m.visible = lay ? inLay.has(i) : vis.get(i) !== false; };
@@ -168,6 +169,8 @@ window.STL = (() => {
     const dims = ks => { const b = boxOf(ks); if (b.isEmpty()) return null; const v = b.getSize(new THREE.Vector3()); return [v.x, v.z, v.y]; };
     function relayout() {
       for (const m of meshes.values()) m.position.set(0, 0, 0);
+      copies.forEach(m => s.model.remove(m)); copies = [];
+      const used = new Set();
       tags = []; tagBox.replaceChildren();
       if (!lay) return;
       s.holder.position.set(0, 0, 0);
@@ -178,12 +181,15 @@ window.STL = (() => {
       cells.forEach(({ u, box, v, c }, i) => {
         const to = new THREE.Vector3((i % cols) * w, -Math.floor(i / cols) * h, 0);
         const d = to.sub(new THREE.Vector3(c.x, box.min.y, c.z)).applyQuaternion(back);
-        u.ks.forEach(k => meshes.get(k).position.copy(d));
+        u.ks.forEach(k => {
+          let m = meshes.get(k);
+          if (used.has(k)) { m = new THREE.Mesh(m.geometry, m.material); copies.push(m); s.model.add(m); }
+          used.add(k); m.position.copy(d);
+        });
         const e = document.createElement('div'), b = document.createElement('b'), t = document.createElement('span');
         b.textContent = u.label; t.textContent = layFmt ? layFmt([v.x, v.z, v.y]) : '';
-        e.append(b, t); tagBox.append(e); tags.push({ e, ks: u.ks });
+        e.append(b, t); tagBox.append(e); tags.push({ e, box: box.clone().translate(d.clone().applyQuaternion(s.model.quaternion)) });
       });
-      for (const t of tags) t.box = boxOf(t.ks);
     }
     // Tên nằm ngay dưới từng mô hình, đi theo khi xoay/zoom.
     const P = new THREE.Vector3();
@@ -246,6 +252,13 @@ window.STL = (() => {
       // Xếp các mục cạnh nhau (null = trở lại như cũ). fmt: đổi [rộng, sâu, cao] ra chữ.
       layout(units, fmt = null) { lay = units && units.length ? units : null; layFmt = fmt; relayout(); applyVis(); this.frame(); },
       sizeOf: dims,
+      // Độ trùng khối bao của hai cụm phần (0 = rời nhau, 1 = trùng khít).
+      overlap(x, y) {
+        const p = boxOf(x), q = boxOf(y); if (p.isEmpty() || q.isEmpty()) return 0;
+        const vol = b => { const v = b.getSize(new THREE.Vector3()); return Math.max(v.x, 1e-6) * Math.max(v.y, 1e-6) * Math.max(v.z, 1e-6); };
+        const both = p.clone().intersect(q), i = both.isEmpty() ? 0 : vol(both);
+        return i / (vol(p) + vol(q) - i);
+      },
       // Kích thước các phần đang hiện, theo chiều đứng hiện tại: [rộng, sâu, cao]. STL không ghi đơn vị, thông lệ là mm.
       size() {
         const box = new THREE.Box3();
