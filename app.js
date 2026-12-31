@@ -6,7 +6,7 @@
   const SHORTCUT = 'application/vnd.google-apps.shortcut';
   const LIST_FIELDS = 'nextPageToken,files(id,name,mimeType,size,modifiedTime,thumbnailLink,hasThumbnail,iconLink,resourceKey,parents,shortcutDetails(targetId,targetMimeType,targetResourceKey))';
   // Ảnh xem trước trên ô thư mục: dò tối đa 3 tầng con, tối đa 30 thư mục con mỗi ô.
-  const VERSION = '20261231d'; // trùng với ?v= trong index.html
+  const VERSION = '20261231e'; // trùng với ?v= trong index.html
   const PREVIEW = { max: 12, depth: 3, calls: 30 };
   // "Xem nhanh": dò kỹ hơn để lấy hết ảnh trong thư mục.
   const FULL = { max: 500, depth: 6, calls: 400, stl: 400 };
@@ -1594,25 +1594,38 @@
   async function ensureViewer() {
     if (v3.viewer) return v3.viewer;
     v3.viewer = await STL.viewer($('#v3Canvas'));
+    v3.viewer.onPick(k => { if (v3.asm) selectPart(k, true); });
     paintPoint();
     return v3.viewer;
   }
   // ---------- trỏ chuột để biết phần đó là file nào ----------
-  let tipK = null;
+  let tipK = null, tipBox = [0, 0];
   function showTip(i, x, y, color) {
     const k = i == null ? null : v3.asm ? i : v3.index, tip = $('#v3Tip'), f = k == null ? null : v3.list[k];
+    // Chỉ dựng lại chữ khi sang phần khác; còn lại chỉ dời chỗ, để rê chuột không giật.
     if (k !== tipK) {
       $('#v3Strip').querySelectorAll('.hot').forEach(b => b.classList.remove('hot'));
       const row = k != null && stripBtnOf(k); if (row) row.classList.add('hot');
-      tipK = k;
+      tipK = k; tip.hidden = !f;
+      if (f) {
+        tip.replaceChildren(el('i', { style: 'background:' + color }), el('span', {}, el('b', {}, f.name), el('small', {}, [f.p, fmtSize(f.size), RATE_NAME[rate(k)]].filter(Boolean).join(' · '))));
+        tipBox = [tip.offsetWidth, tip.offsetHeight];
+      }
     }
-    tip.hidden = !f; if (!f) return;
-    const r = RATE_NAME[rate(k)];
-    tip.replaceChildren(el('i', { style: 'background:' + color }), el('span', {}, el('b', {}, f.name), el('small', {}, [f.p, fmtSize(f.size), r].filter(Boolean).join(' · '))));
+    if (!f) return;
     // Nằm cạnh con trỏ; sát mép phải hoặc mép dưới thì lật sang phía kia.
-    const W = tip.parentNode.clientWidth, H = tip.parentNode.clientHeight, w = tip.offsetWidth, h = tip.offsetHeight;
+    const W = tip.parentNode.clientWidth, H = tip.parentNode.clientHeight, [w, h] = tipBox;
     const left = x + 16 + w > W - 8 ? x - w - 12 : x + 16, top = y + 18 + h > H - 8 ? y - h - 12 : y + 18;
     tip.style.transform = `translate(${Math.max(8, left)}px, ${Math.max(8, top)}px)`;
+  }
+  // Tô sáng một phần trên mô hình và dòng của nó trong cột phải. reveal: cuộn cột phải tới dòng đó.
+  function selectPart(k, reveal = false) {
+    const a = v3.asm; if (!a || !a.viewer) return;
+    a.sel = k; a.viewer.select(k);
+    $('#v3Strip').querySelectorAll('.sel').forEach(b => b.classList.remove('sel'));
+    const row = k != null && stripBtnOf(k); if (!row) return;
+    row.classList.add('sel');
+    if (reveal) row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
   function paintPoint() {
     const b = $('#v3Point'); b.classList.toggle('on', v3.point); b.setAttribute('aria-pressed', String(v3.point));
@@ -1637,6 +1650,7 @@
   }
   function closeStl() {
     if (v3El.hidden) return;
+    closeTagMenu();
     v3.asm = null;
     v3El.hidden = true; document.body.style.overflow = ''; v3.token++; v3.session++;
     if (v3.ctrl) v3.ctrl.abort();
@@ -1655,7 +1669,7 @@
   }
   function stripBtn(f, i, label) {
     const b = el('button', { type: 'button', 'data-k': i, title: [f.p, f.name].filter(Boolean).join(' / '), onclick: () => (v3.asm ? toggleAsm(i) : showStl(i)) },
-      el('span', { class: 'eye' }),
+      el('span', { class: 'eye', title: 'Ẩn / hiện phần này', onclick: e => { if (!v3.asm) return; e.stopPropagation(); toggleEye(i); } }),
       el('span', { class: 'txt' }, el('span', { class: 'nm' }, (label || f.name.replace(/\.stl$/i, '')).split(/(?<=_)/).flatMap(x => [x, el('wbr')])), el('small', {}, fmtSize(f.size))),
       v3.asm ? rateBadge(i) : null,
       el('span', { class: 'solo', title: 'Xem riêng phần này', onclick: e => { e.stopPropagation(); showStl(i); } }, '🔍'));
@@ -1716,7 +1730,6 @@
   // Chỉ hiện một đế (null = hiện tất cả), phần còn lại của mô hình giữ nguyên.
   function onlyBase(k) {
     const a = v3.asm; if (!a || !a.viewer) return;
-    setCompare(false);
     if (k != null && a.groupOf.has(k)) a.pick.set(a.groupOf.get(k), k);
     for (const j of freeBases(a)) {
       if (!a.viewer.has(j)) continue;
@@ -1726,6 +1739,7 @@
       if (k == null || j === k) a.hidden.delete(j); else if (g == null) a.hidden.add(j);
       setOn(j, k == null ? wantOn(j) : j === k);
     }
+    refreshCompare();
     asmStatus(k == null ? '' : 'Đang xem với đế: ' + bare(v3.list[k]));
   }
   // on: false | 'base' (true) | 'rate' (cả mô hình SFW | NSFW) | khoá của một nhóm bản thay thế.
@@ -1734,28 +1748,38 @@
     if (on === 'rate') return !!a.viewer && rateUnits().every(u => u.ks.every(k => a.viewer.has(k) || a.failed.has(k)));
     return a.looks.has(on) && lookReady(a.looks.get(on));
   }
+  const cmpUnits = (a, on) => (on === 'base' ? baseUnits(a) : on === 'rate' ? rateUnits() : a.looks.has(on) ? lookUnits(a.looks.get(on)) : [])
+    .map(u => ({ ...u, ks: u.ks.filter(k => a.viewer.has(k)), own: (u.own || u.ks).filter(k => a.viewer.has(k)) })).filter(u => u.own.length);
   function setCompare(on) {
     if (on === true) on = 'base';
     on = on || false;
     const a = v3.asm; if (!a || !a.viewer || (a.cmp || false) === on || (on && !cmpReady(a, on))) return;
-    a.cmp = on;
-    const units = on ? (on === 'base' ? baseUnits(a) : on === 'rate' ? rateUnits() : lookUnits(a.looks.get(on))).map(u => ({ ...u, ks: u.ks.filter(k => a.viewer.has(k)), own: (u.own || u.ks).filter(k => a.viewer.has(k)) })).filter(u => u.own.length) : null;
+    a.cmp = on; a.units = on ? cmpUnits(a, on) : null;
     // Đang so sánh thì ngừng tự xoay, kẻo các đế che nhau.
     a.viewer.spin(!on && v3.spin);
-    a.viewer.layout(units, mmText);
-    $('#v3Strip').classList.toggle('cmp', on);
-    paintBases(); asmStatus();
+    a.viewer.layout(null); if (on) a.viewer.layout(a.units, mmText);
+    $('#v3Strip').classList.toggle('cmp', !!on);
+    paintAll(); asmStatus();
   }
+  // Vừa đổi bản, ẩn/hiện hoặc sửa nhãn trong lúc so sánh: xếp lại, không thoát, giữ góc nhìn.
+  function refreshCompare() {
+    const a = v3.asm; if (!a || !a.cmp) return;
+    const units = cmpUnits(a, a.cmp); if (units.length < 2) return setCompare(false);
+    a.units = units; a.viewer.layout(units, mmText); paintAll();
+  }
+  // Phần k có đang hiện không: so sánh SFW | NSFW thì tính cả hai bên.
+  const isShown = k => { const a = v3.asm; return a.cmp === 'rate' ? a.units.some(u => u.ks.includes(k)) : !!a.on.get(k); };
+  function paintAll() { $('#v3Strip').querySelectorAll('button[data-k]').forEach(c => paintBtn(+c.dataset.k, c)); paintBases(); }
   function paintBases() {
     const a = v3.asm, strip = $('#v3Strip'); if (!a || !strip.classList.contains('asm')) return;
     const free = freeBases(a), on = free.filter(k => a.on.get(k));
     strip.querySelectorAll('[data-base]').forEach(c => {
       const b = c.dataset.base;
-      c.classList.toggle('on', !a.cmp && (b === 'all' ? !free.some(k => a.hidden.has(k)) : on.length === 1 && on[0] === +b && free.some(k => a.hidden.has(k))));
+      c.classList.toggle('on', a.cmp !== 'base' && (b === 'all' ? !free.some(k => a.hidden.has(k)) : on.length === 1 && on[0] === +b && free.some(k => a.hidden.has(k))));
       c.disabled = b !== 'all' && !(a.viewer && a.viewer.has(+b));
     });
     const btn = $('#v3Cmp');
-    strip.querySelectorAll('.grp').forEach(g => g.classList.toggle('cur', !!a.cmp && (a.cmp === 'base' ? g.classList.contains('base') : [...g.querySelectorAll('[data-cmp]')].some(b => b.dataset.cmp === a.cmp))));
+    strip.querySelectorAll('.grp').forEach(g => g.classList.toggle('cur', !!a.cmp && (a.cmp === 'rate' || (a.cmp === 'base' ? g.classList.contains('base') : [...g.querySelectorAll('[data-cmp]')].some(b => b.dataset.cmp === a.cmp)))));
     strip.querySelectorAll('[data-cmp]').forEach(b => {
       const key = b.dataset.cmp, on = a.cmp === key;
       b.disabled = !cmpReady(a, key); b.classList.toggle('on', on);
@@ -1783,9 +1807,21 @@
     for (const s of [f.name, ...(f.p || '').split(' / ').reverse()]) { const r = s && nameRate(s); if (r) return r; }
     return null;
   }
+  // Shoe_L ↔ Shoe_R, hand_left ↔ hand_right: luôn đi theo cặp, một bên SFW một bên NSFW là mất một chân.
+  const SIDE = /(^|[_\-\s.])(left|right|l|r)(?=$|[_\-\s.])/i;
+  function twin(k) {
+    const f = v3.list[k], n = bare(f), m = n.match(SIDE); if (!m) return -1;
+    const o = { l: 'r', r: 'l', left: 'right', right: 'left' }[m[2].toLowerCase()], want = (n.slice(0, m.index) + m[1] + o + n.slice(m.index + m[0].length)).toLowerCase();
+    return v3.list.findIndex(g => (g.p || '') === (f.p || '') && bare(g).toLowerCase() === want);
+  }
+  // Nhãn tự đặt, dùng chung cho cả cặp trái/phải. Hai bên lỡ đặt khác nhau thì coi như chưa đặt.
+  function myRate(k) {
+    const j = twin(k), x = myRates[v3.list[k].id], y = j < 0 ? undefined : myRates[v3.list[j].id];
+    return x && y && x !== y ? undefined : x || y;
+  }
   // { r: nhãn, by: 'me' | 'name' | 'guess' | '' }
   function rateInfo(k) {
-    const a = v3.asm, f = v3.list[k], mine = myRates[f.id];
+    const a = v3.asm, f = v3.list[k], mine = myRate(k);
     if (mine) return { r: mine === 'any' ? null : mine, by: 'me' };
     const r = namedRate(f); if (r) return { r, by: 'name' };
     const g = a && a.guess.get(k);
@@ -1851,7 +1887,7 @@
     return exact[0] ?? ok[0] ?? (mode === 'nsfw' ? pick : null);
   }
   // Bản tải lỗi thì bỏ qua, lấy bản kế tiếp.
-  const lookPick = (lk, mode) => choose([...lk.options].filter(([, o]) => !o.ks.some(k => v3.asm.failed.has(k))), lk.pick, mode, o => rateOf(o.ks));
+  const lookPick = (lk, mode) => choose([...lk.options].filter(([, o]) => !o.ks.some(k => v3.asm.failed.has(k))), (lk.by && lk.by[mode]) || lk.pick, mode, o => rateOf(o.ks));
   // Bộ theo thư mục chỉ đổi khi chính tên thư mục con ghi SFW/NSFW.
   const setPick = (st, mode) => choose([...st.options.keys()].map(o => [o, o]), st.pick, mode, nameRate) ?? st.pick;
   // Phần k có hiện ở chế độ mode không.
@@ -1860,7 +1896,7 @@
     if (a.hidden.has(k)) return false; // người dùng tự ẩn
     if (a.forced.has(k)) return true; // người dùng tự bật
     // Đồ ôm khớp riêng một bản (áo ngực của Torso01) chỉ hiện cùng bản đó.
-    const fit = !myRates[v3.list[k].id] && a.fit.get(k);
+    const fit = !myRate(k) && a.fit.get(k);
     if (fit) return [...fit].some(([key, opts]) => {
       const l = a.looks.get(key); if (!l) return false;
       const j = [...l.options.values()][0].ks[0], s = a.setOf.get(j);
@@ -1886,38 +1922,46 @@
   const rated = () => v3.list.some((f, k) => rate(k));
   function setRate(mode) {
     const a = v3.asm; if (!a) return;
-    setCompare(false);
     v3.rate = mode; store.set('dp_rate_mode', mode);
     applyWant();
-    buildV3Strip(true);
+    buildV3Strip(true); refreshCompare();
     asmStatus(mode === 'all' ? '' : `Đang lọc: ${RATE_NAME[mode]}`);
   }
-  // Bấm nhãn: tự nhận → SFW → NSFW → chung → tự nhận.
-  function cycleRate(k) {
+  // next: 'sfw' | 'nsfw' | 'any' | undefined (tự nhận). Đặt cho cả cặp trái/phải.
+  function putRate(k, next) {
     const a = v3.asm; if (!a) return;
-    const id = v3.list[k].id, next = { undefined: 'sfw', sfw: 'nsfw', nsfw: 'any', any: undefined }[myRates[id]];
-    if (next) myRates[id] = next; else delete myRates[id];
+    for (const j of [k, twin(k)]) if (j >= 0) { if (next) myRates[v3.list[j].id] = next; else delete myRates[v3.list[j].id]; }
     store.set('dp_rate', myRates);
-    setCompare(false); applyWant();
-    const top = $('#v3Strip').scrollTop; buildV3Strip(true); $('#v3Strip').scrollTop = top;
-    asmStatus(`${bare(v3.list[k])}: ${{ sfw: 'SFW', nsfw: 'NSFW', any: 'phần chung' }[next] || 'tự nhận'}`);
+    applyWant(); buildV3Strip(true); refreshCompare();
+    asmStatus(`${bare(v3.list[k])}${twin(k) >= 0 ? ' + ' + bare(v3.list[twin(k)]) : ''}: ${{ sfw: 'SFW', nsfw: 'NSFW', any: 'phần chung' }[next] || 'tự nhận'}`);
+  }
+  // Bấm nhãn thì mở bảng chọn, không đổi ngay: nhãn nhỏ, rất dễ bấm nhầm rồi mất một phần mà không hiểu vì sao.
+  function openRateMenu(btn, k) {
+    const same = tagMenu && tagMenu._card === btn; closeTagMenu(); if (same) return;
+    const now = myRate(k), m = el('div', { class: 'tagmenu rate-menu', role: 'menu' }, [['sfw', 'Chỉ bản SFW'], ['nsfw', 'Chỉ bản NSFW'], ['any', 'Phần chung (luôn hiện)'], [undefined, 'Tự nhận theo tên']].map(([v, label]) =>
+      el('button', { type: 'button', class: now === v ? 'on' : '', role: 'menuitemradio', 'aria-checked': String(now === v), onclick: e => { e.stopPropagation(); closeTagMenu(); putRate(k, v); } }, el('span', { class: 'chk' }), label)));
+    m._card = btn; document.body.append(m);
+    const r = btn.getBoundingClientRect();
+    m.style.top = Math.min(r.bottom + 4, innerHeight - m.offsetHeight - 8) + 'px';
+    m.style.left = Math.max(8, Math.min(r.right - m.offsetWidth, innerWidth - m.offsetWidth - 8)) + 'px';
+    tagMenu = m;
   }
   function rateBadge(k) {
     const { r, by } = rateInfo(k);
-    return el('span', { class: 'rate ' + (r || 'none') + (by === 'me' ? ' me' : ''), onclick: e => { e.stopPropagation(); cycleRate(k); },
-      title: ({ me: 'Nhãn bạn đặt', name: 'Nhận theo tên file/thư mục', guess: 'Đoán theo số thứ tự, có thể sai' }[by] || 'Phần chung, luôn hiện') + ' — bấm để đổi: SFW → NSFW → chung → tự nhận' },
+    return el('span', { class: 'rate ' + (r || 'none') + (by === 'me' ? ' me' : ''), onclick: e => { e.stopPropagation(); openRateMenu(e.currentTarget, k); },
+      title: ({ me: 'Nhãn bạn đặt', name: 'Nhận theo tên file/thư mục', guess: 'Đoán theo số thứ tự, có thể sai' }[by] || 'Phần chung, luôn hiện') + ' — bấm để đổi' },
       (r ? RATE_NAME[r] : 'chung') + (by === 'guess' ? '?' : ''));
   }
   function chooseLook(lk, opt) {
-    const a = v3.asm; setCompare(false);
-    lk.pick = opt;
+    const a = v3.asm;
+    const use = (l, id, r) => { l.pick = id; if (r) l.by = { ...l.by, [r]: id }; }; // nhớ riêng bản SFW và bản NSFW
     // Đổi Torso02 ở bộ có áo khoác thì bộ không áo khoác cũng sang Torso02.
-    const { num, ks } = lk.options.get(opt), r = rateOf(ks);
+    const { num, ks } = lk.options.get(opt), r = rateOf(ks); use(lk, opt, r);
     ks.forEach(k => a.hidden.delete(k));
     if (!lk.kind) for (const o of a.looks.values()) if (o !== lk && !o.kind && o.stem.toLowerCase() === lk.stem.toLowerCase()) {
-      const m = [...o.options].find(([, x]) => x.num === num && rateOf(x.ks) === r); if (m) o.pick = m[0];
+      const m = [...o.options].find(([, x]) => x.num === num && rateOf(x.ks) === r); if (m) use(o, m[0], r);
     }
-    applyWant(); asmStatus('Đang xem: ' + lk.options.get(opt).label);
+    applyWant(); refreshCompare(); asmStatus('Đang dùng: ' + lk.options.get(opt).label);
   }
   const lookReady = lk => { const a = v3.asm; return !!a.viewer && [...lk.options.values()].every(o => o.ks.every(k => a.viewer.has(k) || a.failed.has(k))); };
   // Tải đủ một nhóm: gom các bản chồng cùng một chỗ. Bản không chồng với bản nào là mảnh riêng, hiện như phần chung;
@@ -2005,9 +2049,7 @@
       const r = new Set(hit.map(t => rate(t.k))); if (r.size === 1 && [...r][0]) a.guess.set(p, [...r][0]);
     }
     if (!used.size && !a.fit.size) return;
-    const cmp = a.cmp; setCompare(false);
-    applyWant(); buildV3Strip(true);
-    if (cmp) setCompare(cmp);
+    applyWant(); buildV3Strip(true); refreshCompare();
   }
   // So sánh các bản thân: kèm tay đang hiện (dùng chung) vào từng bản. Số đo vẫn là của riêng bản đó.
   const LIMB = /^(fore)?(arm|hand|sleeve)s?$/;
@@ -2032,7 +2074,7 @@
     return sec('Lọc nội dung', [
       el('div', { class: 'chips' }, ['all', 'sfw', 'nsfw'].map(m => el('button', { type: 'button', class: 'chip' + (v3.rate === m ? ' on' : ''), 'data-rate': m, 'aria-pressed': String(v3.rate === m), onclick: () => setRate(m) },
         m === 'all' ? 'Tất cả' : RATE_NAME[m], el('small', {}, ` ${n[m]}`)))),
-      sameKs(x.ks, y.ks) ? null : el('button', { type: 'button', class: 'cmp-btn', 'data-cmp': 'rate', onclick: () => setCompare(v3.asm.cmp !== 'rate' && 'rate') }, ''),
+      sameKs(x.ks, y.ks) && v3.asm.cmp !== 'rate' ? null : el('button', { type: 'button', class: 'cmp-btn', 'data-cmp': 'rate', onclick: () => setCompare(v3.asm.cmp !== 'rate' && 'rate') }, ''),
     ], 'rating', 'Phần "chung" luôn hiện. Bấm nhãn trên từng phần để sửa.');
   }
 
@@ -2064,6 +2106,7 @@
     strip.classList.toggle('asm', !!a);
     strip.classList.toggle('cmp', !!(a && a.cmp));
     if (a) a.wide = finding();
+    const top = a ? strip.scrollTop : 0;
     const out = [];
     if (a && rated()) out.push(rateBar());
     // Đế luôn đứng riêng một nhóm ở đầu (đế thuộc bộ thay thế thì nằm trong bộ của nó).
@@ -2096,7 +2139,7 @@
       const rest = list.map((f, k) => (a.setOf.has(k) || a.lookOf.has(k) || a.groupOf.has(k) || inBase.has(k)) ? null : stripBtn(f, k)).filter(Boolean);
       if (rest.length) out.push(sec(out.length ? 'Phần khác' : 'Các phần', rest, 'rest'));
     }
-    strip.replaceChildren(...out);
+    strip.replaceChildren(...out); strip.scrollTop = top;
     if (a) { strip.querySelectorAll('button[data-k]').forEach(c => paintBtn(+c.dataset.k, c)); paintBases(); }
     const n = list.length;
     $('#v3Side').classList.toggle('one', n < 2);
@@ -2108,13 +2151,14 @@
   }
   function paintBtn(k, c = stripBtnOf(k)) {
     const a = v3.asm; if (!c || !a) return;
-    const loaded = a.viewer && a.viewer.has(k), on = !!a.on.get(k);
+    const loaded = a.viewer && a.viewer.has(k), on = isShown(k);
+    c.classList.toggle('sel', a.sel === k);
     c.classList.add('active');
     c.classList.toggle('pending', !loaded && !a.failed.has(k));
     c.classList.toggle('failed', a.failed.has(k));
     c.classList.toggle('off', loaded && !on);
     c.classList.toggle('variant', loaded && !on && (a.rival.has(k) || a.groupOf.has(k) || a.lookOf.has(k) || a.fit.has(k)));
-    c.classList.toggle('rout', !fits(rate(k), v3.rate) && !on);
+    c.classList.toggle('rout', !fits(rate(k), v3.rate) && !on && a.cmp !== 'rate');
   }
   function markStrip(i) {
     const asm = i === 'all';
@@ -2348,14 +2392,19 @@
   const optOf = (a, k) => { const st = a.sets.get(a.setOf.get(k)); for (const [opt, ks] of st.options) if (ks.includes(k)) return opt; };
   function chooseSet(key, opt) {
     const a = v3.asm, st = a.sets.get(key); if (!st) return;
-    setCompare(false);
     st.pick = opt;
     // Tự chọn bộ khác với bộ lọc thì bỏ lọc, để bấm là thấy.
     if (!fits(nameRate(opt), v3.rate)) { v3.rate = 'all'; store.set('dp_rate_mode', 'all'); }
     st.options.get(opt).forEach(k => a.hidden.delete(k));
     applyWant();
+    // Đang so sánh các bản thân của bộ cũ thì chuyển sang so sánh các bản thân của bộ vừa chọn.
+    const lk = a.looks.get(a.cmp), of = l => [...l.options.values()][0].ks[0];
+    if (lk && a.setOf.get(of(lk)) === key && optOf(a, of(lk)) !== opt) {
+      const same = [...a.looks.values()].find(l => l.stem.toLowerCase() === lk.stem.toLowerCase() && a.setOf.get(of(l)) === key && optOf(a, of(l)) === opt);
+      if (same && cmpReady(a, same.key)) a.cmp = same.key; else setCompare(false);
+    }
     buildV3Strip(true);
-    if (a.viewer) a.viewer.frame();
+    if (a.cmp) refreshCompare(); else if (a.viewer) a.viewer.frame();
     asmStatus(`Đang dùng bộ: ${st.label} / ${opt}`);
   }
   // Không tự ẩn theo vị trí trùng nhau nữa (hay nhầm: mask/head, tóc/đầu, váy/chân). Chỉ ghép cặp khi tên
@@ -2399,19 +2448,28 @@
     a.groups.get(key).forEach(j => { if (j !== k) setOn(j, false); });
     if (a.viewer.has(k)) setOn(k, true);
   }
-  // Bấm một phần khi đang ghép.
+  // Bấm một dòng khi đang ghép: phần đang hiện thì tô sáng (bấm lại thì thôi), phần đang ẩn thì hiện ra rồi tô sáng.
+  // Ẩn đi thì bấm chấm tròn đầu dòng. Đang so sánh thì vẫn ở lại màn so sánh.
   function toggleAsm(k) {
     const a = v3.asm; if (!a || !a.viewer || !a.viewer.has(k)) return;
-    if (a.cmp) {
-      // Đang so sánh: bấm một đế = quay lại mô hình với đế đó; bấm phần khác = chỉ quay lại.
-      const lk = a.lookOf.get(k);
-      if (lk && a.cmp === lk.key) return chooseLook(lk, lookOpt(lk, k));
-      if (a.cmp !== 'base') return setCompare(false);
-      if (!isBase(v3.list[k])) return setCompare(false);
-      return a.setOf.has(k) ? chooseSet(a.setOf.get(k), optOf(a, k)) : onlyBase(k);
-    }
-    const key = a.groupOf.get(k);
-    if (a.on.get(k)) { if (!a.forced.delete(k) || wantOn(k)) a.hidden.add(k); setOn(k, false); asmStatus(); return; }
+    if (a.sel === k && isShown(k)) return selectPart(null);
+    const lk = a.lookOf.get(k);
+    if (a.cmp === 'base' && isBase(v3.list[k])) { if (a.setOf.has(k)) chooseSet(a.setOf.get(k), optOf(a, k)); else onlyBase(k); }
+    else if (a.cmp && lk && a.cmp === lk.key) chooseLook(lk, lookOpt(lk, k));
+    else if (!isShown(k)) { showPart(k); refreshCompare(); }
+    selectPart(k);
+  }
+  function toggleEye(k) {
+    const a = v3.asm; if (!a || !a.viewer || !a.viewer.has(k)) return;
+    if (isShown(k)) {
+      if (!a.forced.delete(k) || wantOn(k)) a.hidden.add(k);
+      setOn(k, false); if (a.sel === k) selectPart(null);
+      asmStatus();
+    } else showPart(k);
+    refreshCompare();
+  }
+  function showPart(k) {
+    const a = v3.asm, key = a.groupOf.get(k);
     a.hidden.delete(k);
     if (a.fit.has(k)) { if (!wantOn(k)) a.forced.add(k); setOn(k, true); asmStatus(); return; }
     if (a.lookOf.has(k) && (!a.setOf.has(k) || setPick(a.sets.get(a.setOf.get(k)), v3.rate) === optOf(a, k))) { chooseLook(a.lookOf.get(k), lookOpt(a.lookOf.get(k), k)); return; }
@@ -2447,11 +2505,11 @@
   }
   function asmStatus(extra = '') {
     const a = v3.asm; if (!a) return;
-    if (a.cmp && a.cmp !== 'base') return v3Status((a.cmp === 'rate' ? 'So sánh cả mô hình bản SFW và NSFW' : 'So sánh các bản, bấm một bản ở cột phải để dùng') + ' · cùng một tỉ lệ · số đo: rộng × sâu × cao · Esc để quay lại');
-    if (a.cmp) return v3Status('So sánh đế, cùng một tỉ lệ · số đo: rộng × sâu × cao · bấm một đế ở cột phải để xem mô hình với đế đó');
+    if (a.cmp && a.cmp !== 'base') return v3Status((extra ? extra + ' · ' : '') + (a.cmp === 'rate' ? 'So sánh cả mô hình bản SFW và NSFW' : 'So sánh các bản, bấm một bản ở cột phải để dùng') + ' · cùng một tỉ lệ · số đo: rộng × sâu × cao · Esc để quay lại');
+    if (a.cmp) return v3Status((extra ? extra + ' · ' : '') + 'So sánh đế, cùng một tỉ lệ · số đo: rộng × sâu × cao · bấm một đế ở cột phải để dùng đế đó · Esc để quay lại');
     const nOff = [...a.on.values()].filter(on => !on).length;
     v3Status([a.summary ? sizeText(a.viewer) : '', a.summary || '', extra, nOff ? `${nOff} phần đang ẩn` : '',
-      'Bấm từng phần ở cột phải để ẩn/hiện hoặc đổi bản · 🔍 xem riêng · ⌖ căn lại khung'].filter(Boolean).join(' · '));
+      'Bấm một phần (cột phải hoặc trên mô hình) để tô sáng, bấm bản đang ẩn để đổi · ● ẩn/hiện · 🔍 xem riêng'].filter(Boolean).join(' · '));
   }
   // Mở khung 3D cho cả thư mục (gồm mọi thư mục con). start: danh sách hiện ngay trong lúc dò.
   async function openStlFolder(id, name, { start = null, startIndex = 0, assemble = false } = {}) {
@@ -2475,6 +2533,7 @@
     }
   }
   $('#v3Close').onclick = closeStlUI;
+  $('#v3Strip').addEventListener('scroll', closeTagMenu, { passive: true });
   $('#v3Prev').onclick = () => showStl(v3.index - 1);
   $('#v3Next').onclick = () => showStl(v3.index + 1);
   $('#v3All').onclick = () => assembleAll();
@@ -2501,7 +2560,8 @@
       if (e.target.value) { e.target.value = ''; e.target.dispatchEvent(new Event('input')); } else e.target.blur();
       e.preventDefault(); return;
     }
-    if (e.key === 'Escape' && v3.asm && v3.asm.cmp) setCompare(false);
+    if (e.key === 'Escape' && tagMenu) closeTagMenu();
+    else if (e.key === 'Escape' && v3.asm && v3.asm.cmp) setCompare(false);
     else if (e.key === 'Escape') closeStlUI();
     else if (e.key === 'ArrowLeft') showStl(v3.index - 1);
     else if (e.key === 'ArrowRight') showStl(v3.index + 1);

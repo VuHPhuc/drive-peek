@@ -371,6 +371,7 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 .tagmenu button { display: flex; align-items: center; gap: 10px; border: 0; background: none; padding: 8px 10px;
   border-radius: 8px; cursor: pointer; text-align: left; }
 .tagmenu button:hover { background: var(--card-hover); }
+.rate-menu { z-index: 400; }
 .tagmenu .chk { width: 18px; height: 18px; border-radius: 4px; border: 1.5px solid var(--muted); display: grid; place-items: center; font-size: 12px; }
 .tagmenu .on .chk { background: var(--accent); border-color: var(--accent); color: var(--surface); }
 .tagmenu .on .chk::after { content: '✓'; }
@@ -424,6 +425,7 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 @media (hover: none) { .v3-strip .rate.none { opacity: .7; } }
 .v3-tip { position: absolute; left: 0; top: 0; z-index: 3; display: flex; align-items: center; gap: 9px; max-width: min(420px, calc(100% - 16px)); padding: 7px 12px 7px 10px; border-radius: 8px; background: rgba(20,22,26,.94); border: 1px solid rgba(168,199,250,.45); color: #fff; box-shadow: 0 4px 14px rgba(0,0,0,.45); pointer-events: none; }
 .v3-tip[hidden] { display: none; }
+.v3-tip { will-change: transform; }
 .v3-tip i { flex: none; width: 12px; height: 12px; border-radius: 3px; }
 .v3-tip b { display: block; font-size: 14px; overflow-wrap: anywhere; }
 .v3-tip small { display: block; font-size: 12px; color: #c4c7cc; overflow-wrap: anywhere; }
@@ -446,6 +448,10 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 .v3-strip.asm .solo:hover { opacity: 1; background: rgba(255,255,255,.15); }
 .v3-strip.asm button[data-k].active { border-color: transparent; background: rgba(255,255,255,.07); }
 .v3-strip.asm button.off { opacity: .45; background: transparent; border: 1px dashed rgba(255,255,255,.22); }
+.v3-strip.asm .eye { position: relative; }
+.v3-strip.asm .eye::before { content: ''; position: absolute; inset: -13px -9px -13px -11px; border-radius: 8px; } /* vùng bấm rộng hơn chấm tròn */
+.v3-strip.asm .eye:hover { box-shadow: 0 0 0 4px rgba(255,255,255,.18); }
+.v3-strip.asm button[data-k].sel { opacity: 1; border: 1px solid #4d9bff; background: rgba(77,155,255,.3); }
 .v3-strip.asm button.off .eye { background: transparent; border: 1.5px solid #999; }
 .v3-strip.asm button.pending .eye { background: #666; }
 .v3-strip.asm button.pending { opacity: .55; }

@@ -86,7 +86,8 @@ window.STL = (() => {
     return { scene, camera, model, holder };
   }
   // Đặt mô hình vào giữa và lùi camera cho vừa khung (nhìn chéo 3/4 từ phía trước).
-  function frame(L, s, aspect, controls, row = false) {
+  // keep: chỉ đặt lại vào giữa, không đụng tới camera (trừ khi khối to nhỏ khác hẳn, kẻo tràn khung).
+  function frame(L, s, aspect, controls, row = false, keep = false) {
     const { THREE } = L;
     s.holder.position.set(0, 0, 0);
     s.holder.updateMatrixWorld(true);
@@ -97,6 +98,8 @@ window.STL = (() => {
     if (box.isEmpty()) return;
     const size = box.getSize(new THREE.Vector3()), center = box.getCenter(new THREE.Vector3());
     s.holder.position.copy(center).negate();
+    if (keep && Math.abs(size.length() / s.span - 1) < 0.15) return;
+    s.span = size.length();
     const vfov = s.camera.fov * Math.PI / 180;
     const hfov = 2 * Math.atan(Math.tan(vfov / 2) * aspect);
     const radius = size.length() / 2;
@@ -159,7 +162,7 @@ window.STL = (() => {
     let lay = null, layFmt = null, tags = [], copies = [];
     const vis = new Map();
     const tagBox = document.createElement('div'); tagBox.className = 'v3-tags'; host.append(tagBox);
-    const applyVis = () => { const inLay = lay && new Set(lay.flatMap(u => u.ks)); for (const [i, m] of meshes) m.visible = lay ? inLay.has(i) : vis.get(i) !== false; };
+    const applyVis = () => { const inLay = lay && new Set(lay.flatMap(u => u.ks)); for (const [i, m] of meshes) m.visible = lay ? inLay.has(i) : vis.get(i) !== false; paint(); touch(); };
     const boxOf = ks => {
       const box = new THREE.Box3();
       s.holder.updateMatrixWorld(true);
@@ -219,7 +222,9 @@ window.STL = (() => {
     const resize = () => {
       renderer.setSize(host.clientWidth, host.clientHeight, false);
       s.camera.aspect = aspect(); s.camera.updateProjectionMatrix();
+      resized();
     };
+    let resized = () => {};
     new ResizeObserver(resize).observe(host); resize();
     // Mặt cắt gần đi theo khoảng cách tới tâm xoay, để zoom sát không bị cắt mất phần trước mặt.
     const clip = () => {
@@ -227,65 +232,122 @@ window.STL = (() => {
       const n = Math.max(d / 100, (s.camera.far || 1) / 1e6);
       if (Math.abs(n - s.camera.near) > n * 0.05) { s.camera.near = n; s.camera.updateProjectionMatrix(); }
     };
-    // ---------- trỏ chuột vào phần nào ----------
-    // Vẽ đúng 1 điểm ảnh dưới con trỏ, mỗi phần một màu mã số, rồi đọc lại: nhanh cả với mô hình hàng triệu mặt
-    // (dò bằng tia phải duyệt từng mặt, rê chuột sẽ giật).
-    let onHover = null, hot = null, ptr = null, pickAt = 0, moved = false, spot = null;
-    const pickMats = new Map(), px = new Uint8Array(4), clearWas = new THREE.Color();
-    function pick(x, y) {
-      const W = host.clientWidth, H = host.clientHeight; if (!W || !H) return null;
-      if (!spot) spot = new THREE.WebGLRenderTarget(1, 1);
-      const shown = s.model.children.filter(m => m.visible), was = shown.map(m => m.material), alpha = renderer.getClearAlpha();
-      renderer.getClearColor(clearWas);
+    // ---------- trỏ / bấm vào phần nào ----------
+    // Vẽ cả khung một lần, mỗi phần một màu mã số, rồi chép về một bảng. Sau đó rê chuột chỉ là tra bảng, không đụng tới
+    // card đồ hoạ. Bảng chỉ vẽ lại khi góc nhìn hoặc các phần đang hiện thay đổi, và chép về theo kiểu không phải đứng chờ.
+    const IDS = 2, gl = renderer.getContext(); // bảng bằng 1/2 khung mỗi chiều
+    let onHover = null, onPick = null, hot = null, sel = null, ptr = null, ask = null;
+    let ids = null, stale = true, busy = null, spot = null, idsAt = 0;
+    const pickMats = [];
+    function scan() {
+      const W = Math.ceil(host.clientWidth / IDS), H = Math.ceil(host.clientHeight / IDS); if (!W || !H) return;
+      if (!spot) spot = new THREE.WebGLRenderTarget(W, H); else if (spot.width !== W || spot.height !== H) spot.setSize(W, H);
+      const shown = s.model.children.filter(m => m.visible), was = shown.map(m => m.material), alpha = renderer.getClearAlpha(), clearWas = renderer.getClearColor(new THREE.Color());
+      ghosts.forEach(m => { m.visible = false; });
       shown.forEach((m, i) => {
         const id = i + 1;
-        if (!pickMats.has(id)) { const c = new THREE.MeshBasicMaterial(); c.color.setRGB((id & 255) / 255, (id >> 8 & 255) / 255, (id >> 16 & 255) / 255); pickMats.set(id, c); }
-        m.material = pickMats.get(id);
+        if (!pickMats[i]) { pickMats[i] = new THREE.MeshBasicMaterial(); pickMats[i].color.setRGB((id & 255) / 255, (id >> 8 & 255) / 255, (id >> 16 & 255) / 255); }
+        m.material = pickMats[i];
       });
-      s.camera.setViewOffset(W, H, Math.floor(x), Math.floor(y), 1, 1);
+      const px = new Uint8Array(W * H * 4), job = { W, H, px, ks: shown.map(m => m.userData.k), ask };
+      ask = null; stale = false; idsAt = performance.now();
       try {
         renderer.setClearColor(0x000000, 0); renderer.setRenderTarget(spot); renderer.clear(); renderer.render(s.scene, s.camera);
-        renderer.readRenderTargetPixels(spot, 0, 0, 1, 1, px);
+        if (gl.fenceSync) {
+          job.pbo = gl.createBuffer();
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, job.pbo); gl.bufferData(gl.PIXEL_PACK_BUFFER, px.length, gl.STREAM_READ);
+          gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+          job.sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush();
+        } else renderer.readRenderTargetPixels(spot, 0, 0, W, H, px);
       } finally {
         renderer.setRenderTarget(null); renderer.setClearColor(clearWas, alpha);
-        s.camera.clearViewOffset(); shown.forEach((m, i) => { m.material = was[i]; });
+        shown.forEach((m, i) => { m.material = was[i]; }); ghosts.forEach(m => { m.visible = true; });
       }
-      const m = shown[(px[0] | px[1] << 8 | px[2] << 16) - 1];
-      return m ? m.userData.k : null;
+      busy = job;
     }
-    const light = (k, on) => { const m = meshes.get(k); if (m) m.material.emissive.setHex(on ? 0x2f5fa8 : 0); };
+    // Card đồ hoạ vẽ xong bảng thì chép về.
+    function collect() {
+      const j = busy;
+      if (j.sync) {
+        const st = gl.clientWaitSync(j.sync, 0, 0); if (st === gl.TIMEOUT_EXPIRED) return;
+        gl.deleteSync(j.sync);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, j.pbo); gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, j.px); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        gl.deleteBuffer(j.pbo);
+      }
+      busy = null; ids = j;
+      if (j.ask) answer(j.ask);
+      if (ptr) point();
+    }
+    function at(x, y) {
+      if (!ids) return null;
+      const cx = Math.floor(x / IDS), cy = ids.H - 1 - Math.floor(y / IDS); if (cx < 0 || cy < 0 || cx >= ids.W || cy >= ids.H) return null;
+      const o = (cy * ids.W + cx) * 4, k = ids.ks[(ids.px[o] | ids.px[o + 1] << 8 | ids.px[o + 2] << 16) - 1];
+      return k != null && meshes.has(k) ? k : null;
+    }
+    const answer = q => { if (onPick) onPick(at(q.x, q.y)); };
+    // Phần được chọn: sáng lên, có lớp phủ xanh nhìn xuyên qua các phần che nó; phần khác tối đi.
+    let ghosts = [];
+    const ghostMat = new THREE.MeshBasicMaterial({ color: 0x4d9bff, transparent: true, opacity: 0.3, depthTest: false, depthWrite: false });
+    function paint() {
+      ghosts.forEach(m => m.removeFromParent()); ghosts = [];
+      const lit = sel == null ? [] : s.model.children.filter(m => m.visible && m.userData.k === sel);
+      for (const m of lit) { const g = new THREE.Mesh(m.geometry, ghostMat); g.renderOrder = 10; m.add(g); ghosts.push(g); }
+      for (const [k, m] of meshes) {
+        m.material.color.setHex(m.userData.color);
+        if (lit.length && k !== sel && k !== hot) m.material.color.multiplyScalar(0.35);
+        m.material.emissive.setHex(k === hot ? 0x2f5fa8 : lit.length && k === sel ? 0x173e78 : 0);
+      }
+      dirty = true;
+    }
     function setHot(k) {
-      if (k !== hot) { light(hot, false); hot = k; light(hot, true); }
-      if (onHover) onHover(k, ptr && ptr.x, ptr && ptr.y, k == null ? '' : '#' + meshes.get(k).material.color.getHexString());
+      if (k !== hot) { hot = k; paint(); }
+      if (onHover) onHover(k, ptr && ptr.x, ptr && ptr.y, k == null ? '' : '#' + meshes.get(k).userData.color.toString(16).padStart(6, '0'));
     }
-    const track = e => {
-      if (!onHover) return;
-      const r = renderer.domElement.getBoundingClientRect();
-      ptr = { x: e.clientX - r.left, y: e.clientY - r.top }; moved = true;
-    };
+    const point = () => { if (onHover && ptr) setHot(at(ptr.x, ptr.y)); };
+    const where = e => { const r = renderer.domElement.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+    const track = e => { if (onHover) { ptr = where(e); point(); } };
     const forget = () => { if (ptr || hot != null) { ptr = null; setHot(null); } };
     // Đang kéo để xoay/dời thì tạm ẩn tên; trên màn hình cảm ứng thì chạm vào phần nào hiện tên phần đó.
+    // Bấm mà không kéo thì chọn phần đó.
     let tap = null;
-    renderer.domElement.addEventListener('pointermove', e => { if (e.pointerType === 'touch') return; if (e.buttons) forget(); else track(e); });
-    renderer.domElement.addEventListener('pointerdown', e => { tap = e.isPrimary ? [e.clientX, e.clientY] : null; forget(); });
-    renderer.domElement.addEventListener('pointerup', e => { if (e.pointerType !== 'touch' || tap && Math.hypot(e.clientX - tap[0], e.clientY - tap[1]) < 8) track(e); });
+    renderer.domElement.addEventListener('pointermove', e => {
+      if (e.pointerType === 'touch') return;
+      if (!e.buttons) track(e); else if (!tap || Math.hypot(e.clientX - tap[0], e.clientY - tap[1]) >= 5) forget();
+    });
+    renderer.domElement.addEventListener('pointerdown', e => { tap = e.isPrimary && e.button === 0 ? [e.clientX, e.clientY] : null; if (e.pointerType === 'touch') forget(); });
+    renderer.domElement.addEventListener('pointerup', e => {
+      const still = tap && Math.hypot(e.clientX - tap[0], e.clientY - tap[1]) < (e.pointerType === 'touch' ? 8 : 5); tap = null;
+      if (still || e.pointerType !== 'touch') track(e);
+      if (!still || !onPick) return;
+      if (ids && !stale && !busy) answer(where(e)); else { ask = where(e); stale = true; }
+    });
     renderer.domElement.addEventListener('pointerleave', e => { if (e.pointerType !== 'touch') forget(); });
-    // Dò tối đa 10 lần/giây khi rê, ~3 lần/giây khi con trỏ đứng yên (mô hình có thể đang tự xoay hoặc vừa đổi phần).
-    const hover = () => {
-      if (!onHover || !ptr) return;
-      const now = performance.now(); if (now - pickAt < (moved ? 100 : 300)) return;
-      pickAt = now; moved = false; setHot(pick(ptr.x, ptr.y));
+    renderer.domElement.addEventListener('webglcontextrestored', () => { busy = null; touch(); });
+    // Chỉ vẽ lại khi có gì thay đổi: mô hình hàng chục triệu mặt mà vẽ liên tục thì máy nóng và rê chuột giật.
+    let dirty = true, movedAt = 0;
+    const touch = () => { dirty = true; stale = true; };
+    resized = touch;
+    controls.addEventListener('change', () => { touch(); movedAt = performance.now(); });
+    const loop = () => {
+      if (!active) return;
+      raf = requestAnimationFrame(loop);
+      controls.update();
+      if (dirty) { clip(); dirty = false; renderer.render(s.scene, s.camera); if (tags.length) placeTags(); }
+      if (busy) return collect();
+      // Góc nhìn đứng yên một chút rồi mới dò lại; đang tự xoay thì khoảng 3 lần/giây.
+      const now = performance.now();
+      if (stale && (ask || (onHover && ptr && (controls.autoRotate ? now - idsAt > 300 : now - movedAt > 60)))) scan();
     };
-    const loop = () => { if (!active) return; controls.update(); clip(); hover(); renderer.render(s.scene, s.camera); if (tags.length) placeTags(); raf = requestAnimationFrame(loop); };
-    loop();
     const meshes = new Map();
+    loop();
     return {
-      clear() { forget(); lay = null; vis.clear(); relayout(); disposeModel(s); meshes.clear(); scores.clear(); tris = 0; },
+      clear() { sel = null; ask = null; ids = null; forget(); lay = null; vis.clear(); relayout(); disposeModel(s); meshes.clear(); scores.clear(); tris = 0; paint(); touch(); },
       add(buf, i = 0) {
         const g = parse(L, buf);
         scores.set(i, flatBottom(g));
         const mesh = new THREE.Mesh(g, material(L, i));
-        mesh.userData.k = i; s.model.add(mesh); meshes.set(i, mesh);
+        mesh.userData.k = i; mesh.userData.color = mesh.material.color.getHex(); s.model.add(mesh); meshes.set(i, mesh);
         tris += triCount(g);
         applyOrient(); applyVis();
         return tris;
@@ -293,15 +355,24 @@ window.STL = (() => {
       // Chiều đứng: null = tự nhận; '-z' nghĩa là đáy nằm phía -Z (Z hướng lên)…
       get down() { return s.down; },
       get manual() { return manual; },
-      setDown(d) { manual = d; applyOrient(); frame(L, s, aspect(), controls, !!lay); },
+      setDown(d) { manual = d; applyOrient(); frame(L, s, aspect(), controls, !!lay); touch(); },
       newSet() { manual = null; hint = null; },
       // Bật/tắt trỏ chuột: fn(phần | null, x, y, màu); null = tắt.
       hover(fn) { if (!fn) forget(); onHover = fn; },
+      // fn(phần | null): bấm (không kéo) vào mô hình.
+      onPick(fn) { onPick = fn; },
+      // Tô sáng một phần (null = thôi).
+      select(k) { sel = k; paint(); },
       has: i => meshes.has(i),
       setVisible(i, on) { vis.set(i, on); applyVis(); },
-      frame() { resize(); frame(L, s, aspect(), controls, !!lay); },
+      frame() { resize(); frame(L, s, aspect(), controls, !!lay); touch(); },
       // Xếp các mục cạnh nhau (null = trở lại như cũ). fmt: đổi [rộng, sâu, cao] ra chữ.
-      layout(units, fmt = null) { lay = units && units.length ? units : null; layFmt = fmt; relayout(); applyVis(); this.frame(); },
+      // Đang so sánh mà chỉ đổi phần bên trong (số ô như cũ) thì giữ nguyên góc nhìn.
+      layout(units, fmt = null) {
+        const cells = lay ? lay.length : 0;
+        lay = units && units.length ? units : null; layFmt = fmt; relayout(); applyVis();
+        if (lay && lay.length === cells) { frame(L, s, aspect(), controls, true, true); touch(); } else this.frame();
+      },
       sizeOf: dims,
       // Phần bề mặt của từng phần trong ks nằm sát bề mặt của phần f (0…1). Lấy mẫu mỗi phần 300 điểm,
       // rồi quét các đỉnh của f đúng một lượt.
@@ -353,10 +424,10 @@ window.STL = (() => {
         const v = box.getSize(new THREE.Vector3());
         return [v.x, v.z, v.y];
       },
-      reset() { controls.reset(); },
+      reset() { controls.reset(); touch(); },
       get spinning() { return controls.autoRotate; },
       spin(on) { controls.autoRotate = on; },
-      setActive(on) { if (on === active) return; active = on; cancelAnimationFrame(raf); if (on) loop(); },
+      setActive(on) { if (on === active) return; active = on; cancelAnimationFrame(raf); if (on) { touch(); loop(); } },
     };
   }
 
