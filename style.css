@@ -412,6 +412,8 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 .v3-strip .cmp-btn.on { background: #a8c7fa; border-color: #a8c7fa; color: #1b1c1f; font-weight: 600; }
 .v3-strip .cmp-btn:disabled, .v3-strip .chip:disabled { opacity: .5; cursor: default; }
 .v3-strip.cmp .grp:not(.cur) { opacity: .4; }
+.v3-strip.cmp .grp.rating:not(.cur) { opacity: 1; } /* thanh này dính trên cùng: mờ cả khối thì chữ bên dưới lộ qua */
+.v3-strip.cmp .grp.rating:not(.cur) > * { opacity: .4; }
 /* lọc SFW / NSFW */
 .v3-strip .grp.rating { position: sticky; top: 0; z-index: 3; background: #202226; border-color: rgba(168,199,250,.4); }
 .v3-strip .rout { display: none !important; }

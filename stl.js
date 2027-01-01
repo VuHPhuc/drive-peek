@@ -407,6 +407,74 @@ window.STL = (() => {
         const vol = b => { const v = b.getSize(new THREE.Vector3()); return Math.max(v.x, 1e-6) * Math.max(v.y, 1e-6) * Math.max(v.z, 1e-6); };
         const both = p.clone().intersect(q); return both.isEmpty() ? 0 : vol(both) / vol(p);
       },
+      // Khối bao theo toạ độ gốc trong file.
+      bounds(ks) {
+        const b = new THREE.Box3();
+        ks.forEach(k => { const g = meshes.get(k).geometry; if (!g.boundingBox) g.computeBoundingBox(); b.union(g.boundingBox); });
+        return { min: b.min.toArray(), max: b.max.toArray() };
+      },
+      // Chỗ đứng của một cụm: [giữa theo bề ngang, mặt đáy, giữa theo bề sâu], tính theo chiều đứng hiện tại.
+      stand(ks) {
+        if (!ks.length) return null;
+        const { min, max } = this.bounds(ks), b = new THREE.Box3(new THREE.Vector3(...min), new THREE.Vector3(...max)).applyMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(s.model.quaternion));
+        return [(b.min.x + b.max.x) / 2, b.min.y, (b.min.z + b.max.z) / 2];
+      },
+      // Bao nhiêu phần khối bao của cụm x nằm trong khối bao của cụm y (0…1).
+      within(x, y) {
+        const p = this.bounds(x), q = this.bounds(y), len = (b, i) => Math.max(b.max[i] - b.min[i], 1e-6);
+        return [0, 1, 2].reduce((m, i) => m * Math.max(0, Math.min(p.max[i], q.max[i]) - Math.max(p.min[i], q.min[i])) / len(p, i), 1);
+      },
+      // Đặt đế vào dưới các món đồ đứng trên nó: mặt đế (đo trên f) ngang chân đồ, tâm đế ở giữa vòng tròn nhỏ nhất bao
+      // hết các chân. Đế không đủ rộng thì bỏ bớt món xa nhân vật (body) nhất. ks: mọi phần của đế (nguyên khối, cắt đôi).
+      seat(f, ks, groups, body) {
+        const back = s.model.quaternion.clone().invert(), ax = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map(v => new THREE.Vector3(...v).applyQuaternion(back).toArray());
+        const each = (k, fn) => { const P = meshes.get(k).geometry.attributes.position.array; for (let i = 0; i < P.length; i += 3) fn(...ax.map(v => P[i] * v[0] + P[i + 1] * v[1] + P[i + 2] * v[2])); };
+        const mid = g => this.stand(g), b = this.bounds(f), at = mid(f), dim = new THREE.Vector3(...b.max).sub(new THREE.Vector3(...b.min)).applyQuaternion(s.model.quaternion), R = Math.min(Math.abs(dim.x), Math.abs(dim.z)) / 2;
+        const N = 16, top = new Map();
+        for (const k of f) each(k, (x, y, z) => { const i = Math.floor((x - at[0]) / R / 0.6 * N / 2), j = Math.floor((z - at[2]) / R / 0.6 * N / 2); if (Math.abs(i) > N / 2 || Math.abs(j) > N / 2) return; const c = i * 100 + j; if (!(top.get(c) >= y)) top.set(c, y); });
+        const h = [...top.values()].sort((x, y) => x - y)[top.size >> 1], ground = Math.min(...groups.map(g => mid(g)[1])); if (h == null) return;
+        const feet = groups.map(g => { const ext = new Map(); for (const k of g) each(k, (x, y, z) => { if (y > ground + R * 0.03) return; for (let i = 0; i < 24; i++) { const d = x * Math.cos(i * Math.PI / 12) + z * Math.sin(i * Math.PI / 12), e = ext.get(i); if (!e || d > e[0]) ext.set(i, [d, x, z]); } }); return { g, p: [...ext.values()].map(e => [e[1], e[2]]) }; }).filter(x => x.p.length);
+        const o = body.length ? mid(body) : at, far = x => { const m = mid(x.g); return Math.hypot(m[0] - o[0], m[2] - o[2]); };
+        feet.sort((x, y) => far(x) - far(y));
+        const ring = () => {
+          const P = feet.flatMap(x => x.p), c = [P.reduce((m, p) => m + p[0], 0) / P.length, P.reduce((m, p) => m + p[1], 0) / P.length]; let r = 0;
+          for (let i = 1; i <= 400; i++) { let w = P[0]; r = 0; for (const p of P) { const d = Math.hypot(p[0] - c[0], p[1] - c[1]); if (d > r) { r = d; w = p; } } c[0] += (w[0] - c[0]) / (i + 1); c[1] += (w[1] - c[1]) / (i + 1); }
+          return { c, r };
+        };
+        if (!feet.length) return;
+        let q = ring(); while (q.r > R && feet.length > 1) { feet.pop(); q = ring(); }
+        this.shift(ks, new THREE.Vector3(q.c[0] - at[0], ground - h, q.c[1] - at[2]).applyQuaternion(back).toArray());
+      },
+      // Dời hẳn các phần đi một đoạn (theo toạ độ gốc trong file).
+      shift(ks, v) { ks.forEach(k => { const g = meshes.get(k).geometry; g.translate(...v); g.computeBoundingBox(); g.computeBoundingSphere(); }); touch(); },
+      // Phần thể tích chung của hai cụm / cụm nhỏ (0…1): cắm 14×14 cột qua chỗ giao nhau rồi đo đoạn nằm trong cả hai.
+      solid(x, y) {
+        const p = this.bounds(x), q = this.bounds(y), lo = p.min.map((v, i) => Math.max(v, q.min[i])), hi = p.max.map((v, i) => Math.min(v, q.max[i]));
+        const e = hi.map((v, i) => v - lo[i]); if (Math.min(...e) <= 0) return 0;
+        const w = e.indexOf(Math.min(...e)), [u, v] = [0, 1, 2].filter(i => i !== w), N = 14, du = e[u] / N, dv = e[v] / N;
+        const spans = ks => {
+          const cols = Array.from({ length: N * N }, () => []);
+          for (const k of ks) {
+            const P = meshes.get(k).geometry.attributes.position.array, hit = new Map();
+            for (let t = 0; t < P.length; t += 9) {
+              const au = P[t + u], av = P[t + v], bu = P[t + 3 + u], bv = P[t + 3 + v], cu = P[t + 6 + u], cv = P[t + 6 + v];
+              const i0 = Math.max(0, Math.ceil((Math.min(au, bu, cu) - lo[u]) / du - 0.4871)), i1 = Math.min(N - 1, Math.floor((Math.max(au, bu, cu) - lo[u]) / du - 0.4871)); if (i0 > i1) continue;
+              const j0 = Math.max(0, Math.ceil((Math.min(av, bv, cv) - lo[v]) / dv - 0.5137)), j1 = Math.min(N - 1, Math.floor((Math.max(av, bv, cv) - lo[v]) / dv - 0.5137)); if (j0 > j1) continue;
+              const d = (bu - au) * (cv - av) - (cu - au) * (bv - av); if (!d) continue;
+              for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+                const U = lo[u] + (i + 0.4871) * du, V = lo[v] + (j + 0.5137) * dv, r = ((U - au) * (cv - av) - (cu - au) * (V - av)) / d, z = ((bu - au) * (V - av) - (U - au) * (bv - av)) / d;
+                if (r < 0 || z < 0 || r + z > 1) continue;
+                const c = i * N + j; if (!hit.has(c)) hit.set(c, []); hit.get(c).push(P[t + w] + r * (P[t + 3 + w] - P[t + w]) + z * (P[t + 6 + w] - P[t + w]));
+              }
+            }
+            for (const [c, h] of hit) { h.sort((m, n) => m - n); for (let i = 0; i + 1 < h.length; i += 2) cols[c].push([h[i], h[i + 1]]); }
+          }
+          return cols;
+        };
+        const A = spans(x), B = spans(y), len = z => z.flat().reduce((m, [i, j]) => m + j - i, 0); let both = 0;
+        A.forEach((c, i) => { for (const [a0, a1] of c) for (const [b0, b1] of B[i]) both += Math.max(0, Math.min(a1, b1) - Math.max(a0, b0)); });
+        return both / (Math.min(len(A), len(B)) || 1);
+      },
       triangles: k => meshes.has(k) ? triCount(meshes.get(k).geometry) : 0,
       // Khối bao của hai cụm phần: iou = độ trùng (1 = trùng khít), within = phần của cụm nhỏ nằm trong cụm lớn.
       overlap(x, y) {

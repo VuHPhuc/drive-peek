@@ -6,7 +6,7 @@
   const SHORTCUT = 'application/vnd.google-apps.shortcut';
   const LIST_FIELDS = 'nextPageToken,files(id,name,mimeType,size,modifiedTime,thumbnailLink,hasThumbnail,iconLink,resourceKey,parents,shortcutDetails(targetId,targetMimeType,targetResourceKey))';
   // Ảnh xem trước trên ô thư mục: dò tối đa 3 tầng con, tối đa 30 thư mục con mỗi ô.
-  const VERSION = '20261231e'; // trùng với ?v= trong index.html
+  const VERSION = '20270101a'; // trùng với ?v= trong index.html
   const PREVIEW = { max: 12, depth: 3, calls: 30 };
   // "Xem nhanh": dò kỹ hơn để lấy hết ảnh trong thư mục.
   const FULL = { max: 500, depth: 6, calls: 400, stl: 400 };
@@ -1682,7 +1682,7 @@
   // Nhận ra đế theo tên file hoặc tên thư mục: Oshino_Base_Donut, base01, Display Stand, "đế tròn"…
   // Bỏ qua hair_base (gốc tóc) và "base version"/"base body" (bản cơ bản).
   const BASE_WORD = /^(base|bases|stand|pedestal|plinth|podium|diorama)$/;
-  const NOT_BEFORE = /^(hair|head|face|neck|body|torso|chest|arm|hand|leg|foot|wing|tail|ear|horn|weapon|sword|gun)s?$/;
+  const NOT_BEFORE = /^(chair|stool|seat|sofa|table|desk|lamp|screen|monitor|phone|hair|head|face|neck|body|torso|chest|arm|hand|leg|foot|wing|tail|ear|horn|weapon|sword|gun)s?$/;
   const NOT_AFTER = /^(ver|version|model|mesh|body|figure|character|color|colour|size)$/;
   function baseName(s) {
     if (/(^|[^\p{L}])(đế|bệ)(?!\p{L})/iu.test(s.normalize('NFC'))) return true;
@@ -1705,18 +1705,29 @@
     const by = new Map();
     v3.list.forEach((f, k) => {
       if (!isBase(f)) return;
+      // Đế nguyên khối và bản cắt đôi của nó là một đế.
+      const lk = a && !a.setOf.has(k) && a.lookOf.get(k), id = lk && lk.kind && lookOpt(lk, k);
+      if (id) {
+        if (/^cut/.test(id) && [...lk.options.keys()].some(x => /^w/.test(x))) return;
+        if (!by.has(lk.key + id)) by.set(lk.key + id, { ks: [], label: lk.options.get(id).label });
+        by.get(lk.key + id).ks.push(k); return;
+      }
       const sk = a && a.setOf.get(k), opt = sk == null ? null : optOf(a, k), key = opt == null ? 'f' + k : `s${sk} / ${opt}`;
       if (!by.has(key)) by.set(key, { ks: [], label: opt == null ? fullLabel(k) : opt });
       by.get(key).ks.push(k);
     });
     return [...by.values()];
   }
+  // Mọi đế đều là bản thay thế của nhau (Base, Base_Small, mỗi cái nguyên khối hoặc cắt đôi).
+  function baseLook(a, ks = freeBases(a)) { const lk = a && ks.length > 1 && a.lookOf.get(ks[0]); return lk && lk.kind && ks.every(k => a.lookOf.get(k) === lk) ? lk : null; }
   const freeBases = a => v3.list.map((f, k) => k).filter(k => isBase(v3.list[k]) && !(a && a.setOf.has(k)));
   const baseReady = a => !!a.viewer && v3.list.every((f, k) => !isBase(f) || a.viewer.has(k) || a.failed.has(k));
   const mmText = v => v ? v.map(x => x.toLocaleString('vi-VN', { maximumFractionDigits: x < 100 ? 1 : 0 })).join(' × ') + ' mm' : '';
   function baseTools(a) {
     const ks = freeBases(a), out = [];
-    if (a && ks.length > 1 && ks.length <= 10) {
+    const lk = baseLook(a, ks);
+    if (lk) out.push(el('div', { class: 'chips' }, [...lk.options].map(([id, x]) => el('button', { type: 'button', class: 'chip', 'data-bopt': id, onclick: () => chooseLook(lk, id) }, x.label))));
+    else if (a && ks.length > 1 && ks.length <= 10) {
       const names = shortLabels(ks);
       const oneOf = a.groupOf.has(ks[0]) && ks.every(k => a.groupOf.get(k) === a.groupOf.get(ks[0]));
       out.push(el('div', { class: 'chips' },
@@ -1730,14 +1741,16 @@
   // Chỉ hiện một đế (null = hiện tất cả), phần còn lại của mô hình giữ nguyên.
   function onlyBase(k) {
     const a = v3.asm; if (!a || !a.viewer) return;
+    const bl = k != null && baseLook(a); if (bl) return chooseLook(bl, lookOpt(bl, k));
+    const mine = k != null && a.lookOf.has(k) ? a.lookOf.get(k).options.get(lookOpt(a.lookOf.get(k), k)).ks : [k]; // cắt đôi thì cả hai nửa
     if (k != null && a.groupOf.has(k)) a.pick.set(a.groupOf.get(k), k);
     for (const j of freeBases(a)) {
       if (!a.viewer.has(j)) continue;
       const g = a.groupOf.get(j);
       a.forced.delete(j);
       if (j === k && a.lookOf.has(j)) a.lookOf.get(j).pick = lookOpt(a.lookOf.get(j), j);
-      if (k == null || j === k) a.hidden.delete(j); else if (g == null) a.hidden.add(j);
-      setOn(j, k == null ? wantOn(j) : j === k);
+      if (k == null || mine.includes(j)) a.hidden.delete(j); else if (g == null) a.hidden.add(j);
+      setOn(j, k == null ? wantOn(j) : mine.includes(j));
     }
     refreshCompare();
     asmStatus(k == null ? '' : 'Đang xem với đế: ' + bare(v3.list[k]));
@@ -1778,6 +1791,8 @@
       c.classList.toggle('on', a.cmp !== 'base' && (b === 'all' ? !free.some(k => a.hidden.has(k)) : on.length === 1 && on[0] === +b && free.some(k => a.hidden.has(k))));
       c.disabled = b !== 'all' && !(a.viewer && a.viewer.has(+b));
     });
+    const bl = baseLook(a, free), now = bl && lookPick(bl, v3.rate);
+    strip.querySelectorAll('[data-bopt]').forEach(c => c.classList.toggle('on', c.dataset.bopt === now));
     const btn = $('#v3Cmp');
     strip.querySelectorAll('.grp').forEach(g => g.classList.toggle('cur', !!a.cmp && (a.cmp === 'rate' || (a.cmp === 'base' ? g.classList.contains('base') : [...g.querySelectorAll('[data-cmp]')].some(b => b.dataset.cmp === a.cmp)))));
     strip.querySelectorAll('[data-cmp]').forEach(b => {
@@ -1836,22 +1851,58 @@
   // một) hoặc mảnh ghép (arm1/arm2 = trái/phải, chip01…06). Tên không phân biệt được, nên tải xong thì xem vị trí:
   // chồng cùng một chỗ = bản thay thế (settleLook). Phần không có bản khác (tay, chân…) luôn dùng chung.
   // Torso01_Part1 + Torso01_Part2 là hai mảnh của cùng một bản. Thư mục con "NSFW/" được gộp với thư mục cha.
+  // Trước khi chia nhóm thì xem lại cách xếp thư mục:
+  // (1) "01 Skirt Version" nằm ngoài mà "Girl/01 Skirt Version" cũng có: bộ ngoài là một bản khác của đúng phần đó,
+  //     nên xếp vào cạnh bản trong, không phải thay cho cả mô hình;
+  // (2) "Girl/Torso01" nằm lẻ trong khi Torso02…04 ở "Girl/01 Skirt Version": đưa vào cùng nhóm, và là bản mặc định.
+  const OUT = ' (bản ngoài)';
+  const stemOf = f => { const m = bare(f).match(LOOK); return (m ? m[1] : bare(f)).replace(/[_\-\s]+$/, ''); };
+  function arrange(list) {
+    const seg = list.map(f => (f.p ? f.p.split(' / ') : [])), lc = s => s.toLowerCase(), path = s => s.join(' / ');
+    const kids = new Map(), out = new Set(), pulled = new Set();
+    for (const s of seg) s.forEach((x, d) => { const q = path(s.slice(0, d)); if (!kids.has(q)) kids.set(q, new Map()); kids.get(q).set(lc(x), x); });
+    const to = seg.map((s, k) => {
+      for (let d = 0; d < s.length; d++) {
+        const sib = kids.get(path(s.slice(0, d)));
+        for (const x of sib.values()) {
+          const inner = x !== s[d] && kids.get(path([...s.slice(0, d), x]));
+          if (!inner || !inner.has(lc(s[d])) || [...inner.keys()].filter(n => sib.has(n) && ALT_WORD.test(n)).length < 2) continue;
+          out.add(k); return [...s.slice(0, d), x, inner.get(lc(s[d])) + OUT, ...s.slice(d + 1)];
+        }
+      }
+      return s;
+    });
+    list.forEach((f, k) => {
+      const m = !out.has(k) && bare(f).match(LOOK), s = seg[k]; if (!m || !WHOLE.test(m[1])) return;
+      const st = lc(stemOf(f)), at = new Set();
+      list.forEach((g, j) => { if (!out.has(j) && seg[j].length > s.length && s.every((x, d) => x === seg[j][d]) && LOOK.test(bare(g)) && lc(stemOf(g)) === st) at.add(seg[j][s.length]); });
+      if (at.size === 1) { to[k] = [...s, [...at][0]]; pulled.add(k); }
+    });
+    return { list: list.map((f, k) => ({ ...f, p: path(to[k]) })), out, pulled };
+  }
+  // Bra_Torso / Panty_Torso01, Bra_Pelvis01 / Panty_Pelvis: cùng một khúc thân, khác kiểu. pre = kiểu, noun = khúc thân.
+  const KIND = /^(.*[a-z])[_\-\s]+(torso|bust|chest|pelvis|body)$/i, PIECE = /^(upper|lower|left|right|front|back|top|bottom|inner|outer|main|l|r)$/i;
+  function kindOf(f) { const m = stemOf(f).match(KIND); return m && !words(m[1]).some(w => PIECE.test(w)) ? { pre: m[1].toLowerCase(), noun: m[2] } : null; }
   const LOOK = /^(.*?[a-z])[_\-\s]*(\d{1,2})(?!\d)(.*)$/i;
   // Chỉ đoán SFW/NSFW cho phần thân; đầu, tóc, đạo cụ để "chung".
   const BODY = /(torso|breasts?|boobs?|bust|chest|pelvis|panty|panties|nude|naked|body)[_\-\s]*v?$/i;
   // Mỗi mô hình chỉ có một: bản nhỏ nằm lọt trong bản lớn vẫn là bản thay thế.
   const WHOLE = /(torso|breasts?|boobs?|bust|chest|pelvis|panty|panties|nude|naked|body|head|face|skirt|hair[_\-\s]*(back|front)|(back|front)[_\-\s]*hair)[_\-\s]*v?$/i;
-  function buildLooks(list, sets, setOf, groupOf) {
-    const by = new Map();
+  function buildLooks(list, sets, setOf, groupOf, pulled = new Set()) {
+    const by = new Map(), kinds = new Map(), kindAt = (f, q) => (f.p || '') + '|' + q.noun.toLowerCase();
+    for (const f of list) { const q = kindOf(f); if (!q) continue; const at = kindAt(f, q); if (!kinds.has(at)) kinds.set(at, new Set()); kinds.get(at).add(q.pre); }
     list.forEach((f, k) => {
-      const m = !groupOf.has(k) && !isBase(f) && bare(f).match(LOOK); if (!m) return;
+      if (groupOf.has(k) || isBase(f)) return;
+      const q = kindOf(f), fam = q && kinds.get(kindAt(f, q)).size > 1 ? q : null;
+      const m = bare(f).match(LOOK) || (fam && [0, stemOf(f), '0', '']); if (!m) return;
+      if (fam) m[1] = fam.noun;
       const opt0 = setOf.has(k) ? optOf({ sets, setOf }, k) : null, tag = namedRate({ name: f.name, p: '' }) || (/(^| \/ )nsfw( \/ |$)/i.test(f.p || '') ? 'nsfw' : '');
       const dir = (f.p || '').split(' / ').filter(s => s === opt0 || !/^n?sfw$/i.test(s.trim())).join(' / ');
       const rest = m[3].replace(/[_\-\s]*n?sfw(?![a-z])/i, '').replace(/[_\-\s]*(part|pt)[_\-\s]*\d+/i, '').replace(/[_\-\s]+(l|r|left|right)$/i, '');
-      const key = dir + ' / ' + m[1].toLowerCase().replace(/[_\-\s]+$/, ''), opt = m[2] + rest.toLowerCase() + '|' + tag;
-      if (!by.has(key)) by.set(key, { key, stem: m[1].replace(/[_\-\s]+$/, ''), dir, options: new Map() });
+      const key = dir + ' / ' + m[1].toLowerCase().replace(/[_\-\s]+$/, ''), opt = (fam ? fam.pre + ' ' : '') + m[2] + rest.toLowerCase() + '|' + tag;
+      if (!by.has(key)) by.set(key, { key, stem: m[1].replace(/[_\-\s]+$/, ''), dir, fam: !!fam, options: new Map() });
       const o = by.get(key).options;
-      if (!o.has(opt)) o.set(opt, { ks: [], num: +m[2], label: m[1].replace(/[_\-\s]+$/, '') + m[2] + rest.replace(/_/g, ' ') });
+      if (!o.has(opt)) o.set(opt, { ks: [], num: +m[2], pre: fam ? fam.pre : '', label: fam ? bare(f) : m[1].replace(/[_\-\s]+$/, '') + m[2] + rest.replace(/_/g, ' ') });
       o.get(opt).ks.push(k);
     });
     const looks = new Map(), lookOf = new Map(), guess = new Map();
@@ -1860,7 +1911,7 @@
       if (lk.options.size < 2 || (nums.size < 2 && !BODY.test(lk.stem))) continue;
       // Bản SFW đứng trước, rồi theo số. Trùng số thì theo tên.
       lk.options = new Map([...lk.options].sort((x, y) => x[1].num - y[1].num || collator.compare(x[0], y[0])));
-      lk.pick = [...lk.options.keys()][0];
+      lk.pick = ([...lk.options].find(([, x]) => x.ks.some(k => pulled.has(k))) || [...lk.options][0])[0];
       looks.set(lk.key, lk);
       for (const o of lk.options.values()) o.ks.forEach(k => lookOf.set(k, lk));
       if (!BODY.test(lk.stem)) continue;
@@ -1887,7 +1938,18 @@
     return exact[0] ?? ok[0] ?? (mode === 'nsfw' ? pick : null);
   }
   // Bản tải lỗi thì bỏ qua, lấy bản kế tiếp.
-  const lookPick = (lk, mode) => choose([...lk.options].filter(([, o]) => !o.ks.some(k => v3.asm.failed.has(k))), (lk.by && lk.by[mode]) || lk.pick, mode, o => rateOf(o.ks));
+// Bra_Torso đi với Bra_Pelvis, Panty_Torso đi với Panty_Pelvis: khúc thân trên quyết định, khúc dưới theo.
+  function leadOf(lk) {
+    if (!lk.fam) return null;
+    const near = [...v3.asm.looks.values()].filter(l => l.fam && l.dir.replace(OUT, '') === lk.dir.replace(OUT, ''));
+    const lead = near.find(l => /torso|bust|chest/i.test(l.stem)) || near[0]; return lead === lk ? null : lead;
+  }
+  function lookPick(lk, mode) {
+    let ops = [...lk.options].filter(([, x]) => !x.ks.some(k => v3.asm.failed.has(k)));
+    const lead = leadOf(lk), id = lead && lookPick(lead, mode), same = id != null ? ops.filter(([, x]) => x.pre === lead.options.get(id).pre) : [];
+    if (same.length) ops = same;
+    return choose(ops, (lk.by && lk.by[mode]) || lk.pick, mode, x => rateOf(x.ks));
+  }
   // Bộ theo thư mục chỉ đổi khi chính tên thư mục con ghi SFW/NSFW.
   const setPick = (st, mode) => choose([...st.options.keys()].map(o => [o, o]), st.pick, mode, nameRate) ?? st.pick;
   // Phần k có hiện ở chế độ mode không.
@@ -1895,8 +1957,11 @@
     const a = v3.asm, sk = a.setOf.get(k), lk = a.lookOf.get(k), g = a.groupOf.get(k);
     if (a.hidden.has(k)) return false; // người dùng tự ẩn
     if (a.forced.has(k)) return true; // người dùng tự bật
+    if (a.loose.has(k)) return false; // thước đo, đạo cụ chưa đặt vào chỗ
     // Đồ ôm khớp riêng một bản (áo ngực của Torso01) chỉ hiện cùng bản đó.
-    const fit = !myRate(k) && a.fit.get(k);
+    const st0 = sk != null && a.sets.get(sk), o0 = st0 && setPick(st0, mode);
+    const lent = st0 && optOf(a, k) !== o0 && (st0.lend.get(k) || []).includes(o0);
+    const fit = !myRate(k) && !lent && a.fit.get(k);
     if (fit) return [...fit].some(([key, opts]) => {
       const l = a.looks.get(key); if (!l) return false;
       const j = [...l.options.values()][0].ks[0], s = a.setOf.get(j);
@@ -1952,17 +2017,18 @@
       title: ({ me: 'Nhãn bạn đặt', name: 'Nhận theo tên file/thư mục', guess: 'Đoán theo số thứ tự, có thể sai' }[by] || 'Phần chung, luôn hiện') + ' — bấm để đổi' },
       (r ? RATE_NAME[r] : 'chung') + (by === 'guess' ? '?' : ''));
   }
-  function chooseLook(lk, opt) {
-    const a = v3.asm;
-    const use = (l, id, r) => { l.pick = id; if (r) l.by = { ...l.by, [r]: id }; }; // nhớ riêng bản SFW và bản NSFW
-    // Đổi Torso02 ở bộ có áo khoác thì bộ không áo khoác cũng sang Torso02.
-    const { num, ks } = lk.options.get(opt), r = rateOf(ks); use(lk, opt, r);
+  function useLook(lk, opt) {
+    const a = v3.asm, set = (l, id, r) => { l.pick = id; if (r) l.by = { ...l.by, [r]: id }; }; // nhớ riêng bản SFW và bản NSFW
+    const { num, ks, pre = '' } = lk.options.get(opt), r = rateOf(ks); set(lk, opt, r);
+    const lead = leadOf(lk), cur = lead && lookPick(lead, v3.rate);
+    if (lead && (cur == null || lead.options.get(cur).pre !== pre)) { const m = [...lead.options].find(([, x]) => x.pre === pre); if (m) useLook(lead, m[0]); }
     ks.forEach(k => a.hidden.delete(k));
-    if (!lk.kind) for (const o of a.looks.values()) if (o !== lk && !o.kind && o.stem.toLowerCase() === lk.stem.toLowerCase()) {
-      const m = [...o.options].find(([, x]) => x.num === num && rateOf(x.ks) === r); if (m) use(o, m[0], r);
+    // Đổi Torso02 ở bộ có áo khoác thì bộ không áo khoác cũng sang Torso02.
+    if (!lk.kind) for (const l of a.looks.values()) if (l !== lk && !l.kind && l.stem.toLowerCase() === lk.stem.toLowerCase()) {
+      const m = [...l.options].find(([, x]) => x.num === num && (x.pre || '') === pre && rateOf(x.ks) === r); if (m) set(l, m[0], r);
     }
-    applyWant(); refreshCompare(); asmStatus('Đang dùng: ' + lk.options.get(opt).label);
   }
+  function chooseLook(lk, opt) { useLook(lk, opt); applyWant(); refreshCompare(); asmStatus('Đang dùng: ' + lk.options.get(opt).label); }
   const lookReady = lk => { const a = v3.asm; return !!a.viewer && [...lk.options.values()].every(o => o.ks.every(k => a.viewer.has(k) || a.failed.has(k))); };
   // Tải đủ một nhóm: gom các bản chồng cùng một chỗ. Bản không chồng với bản nào là mảnh riêng, hiện như phần chung;
   // nếu cùng số với một bản (Torso04_Condom đi với Torso04) thì gắn theo bản đó.
@@ -1999,10 +2065,12 @@
   // Base_Full ↔ Base_L + Base_R) — hiện cả hai thì hai màu đè nhau lốm đốm; (2) nhận ra đồ chỉ ôm khớp một bản.
   async function matchParts(tok) {
     const a = v3.asm, vw = a.viewer, ok = () => tok === v3.token && v3.asm === a;
-    const all = [...v3.list.keys()].filter(k => vw.has(k)), dir = k => v3.list[k].p || '';
+    const all = [...v3.list.keys()].filter(k => vw.has(k)), dir = k => a.dirs[k] || '';
+    alignOuter(a, all); setLoose(a, all);
+    await settleLimbs(a, all, ok); if (!ok()) return;
     const near = (x, y) => dir(x) === dir(y) || dir(x).startsWith(dir(y) + ' / ') || dir(y).startsWith(dir(x) + ' / ');
     const where = k => a.setOf.has(k) ? a.setOf.get(k) + '|' + optOf(a, k) : '';
-    const free = all.filter(k => !a.lookOf.has(k) && !a.groupOf.has(k));
+    const free = all.filter(k => !a.lookOf.has(k) && !a.groupOf.has(k) && !a.fit.has(k));
     const cov = new Map(), at = (p, f) => cov.get(p + '>' + f) || 0;
     const jobs = free.map(f => [f, free.filter(p => p !== f && where(p) === where(f) && near(p, f) && vw.inside(p, f) >= 0.95)]);
     const tops = [...a.looks.values()].filter(l => BODY.test(l.stem)).flatMap(l => [...l.options].map(([id, o]) => ({ l, id, k: o.ks.length === 1 ? o.ks[0] : null }))).filter(t => t.k != null && vw.has(t.k));
@@ -2038,6 +2106,7 @@
       a.looks.set(lk.key, lk);
       for (const o of options.values()) o.ks.forEach(k => { a.lookOf.set(k, lk); used.add(k); });
     }
+    if (mergeBases(a, all, used)) { await sleep(0); if (!ok()) return; }
     // (2) Khớp hẳn với bản này (≥ 30% bề mặt) mà bản khác thì không (dưới 40% mức đó).
     for (const p of worn) {
       if (used.has(p)) continue;
@@ -2045,11 +2114,94 @@
       if (max < 0.3 || c.length < 2 || !c.some(t => t.c < max * 0.4)) continue;
       const fit = new Map(), hit = c.filter(t => t.c >= max * 0.6);
       for (const t of hit) { if (!fit.has(t.l.key)) fit.set(t.l.key, new Set()); fit.get(t.l.key).add(t.id); }
+      if (a.fit.has(p)) continue;
       a.fit.set(p, fit);
       const r = new Set(hit.map(t => rate(t.k))); if (r.size === 1 && [...r][0]) a.guess.set(p, [...r][0]);
     }
-    if (!used.size && !a.fit.size) return;
+    if (!used.size && !a.fit.size && !a.loose.size && !a.outer.size) return;
     applyWant(); buildV3Strip(true); refreshCompare();
+  }
+  // Bộ ngoài xuất ở gốc toạ độ khác: so các file trùng tên với bộ trong, lệch bao nhiêu thì dời về bấy nhiêu.
+  function alignOuter(a, all) {
+    const ks = all.filter(k => a.outer.has(k)); if (!ks.length) return;
+    const diff = [];
+    for (const k of ks) {
+      const j = all.find(x => !a.outer.has(x) && bare(v3.list[x]).toLowerCase() === bare(v3.list[k]).toLowerCase() && a.dirs[k].replace(OUT, '') === a.dirs[x]); if (j == null) continue;
+      const p = a.viewer.bounds([k]), q = a.viewer.bounds([j]); diff.push([0, 1, 2].map(i => q.min[i] - p.min[i]), [0, 1, 2].map(i => q.max[i] - p.max[i]));
+    }
+    if (!diff.length) return;
+    const by = [0, 1, 2].map(i => diff.map(d => d[i]).sort((x, y) => x - y)[diff.length >> 1]), b = a.viewer.bounds(all), tol = Math.hypot(...[0, 1, 2].map(i => b.max[i] - b.min[i])) * 0.005;
+    // Một nửa số mép trở lên phải cùng cho ra độ lệch này thì mới tin.
+    const agree = [0, 1, 2].every(i => diff.filter(d => Math.abs(d[i] - by[i]) < tol).length * 2 >= diff.length);
+    if (agree && Math.hypot(...by) > tol / 5) a.viewer.shift(ks, by);
+  }
+  // Đạo cụ mỗi món xuất riêng ở giữa gốc toạ độ (sách, điện thoại, hộp… chồng một đống dưới chân): để ẩn sẵn.
+  // Món nào đứng riêng ngoài nhân vật (cái bàn phía trước) thì cất đi khi so sánh SFW | NSFW, kẻo che hết.
+  function setLoose(a, all) {
+    const by = new Map();
+    for (const k of all) if (/(^|[^a-z])(props?|accessor(y|ies))([^a-z]|$)/i.test(a.dirs[k]) && !a.setOf.has(k) && !isBase(v3.list[k])) { if (!by.has(a.dirs[k])) by.set(a.dirs[k], []); by.get(a.dirs[k]).push(k); }
+    if (by.size < 3 || [...by.values()].flat().length === all.length) return;
+    const b = a.viewer.bounds(all), tol = Math.hypot(...[0, 1, 2].map(i => b.max[i] - b.min[i])) * 0.015;
+    const at = [...by.values()].map(ks => { const q = a.viewer.stand(ks.filter(k => !a.loose.has(k))); return { ks, q }; }).filter(x => x.q);
+    const near = x => at.filter(y => x.q.every((v, i) => Math.abs(v - y.q[i]) < tol)), best = at.map(near).sort((x, y) => y.length - x.length)[0] || [];
+    if (best.length >= 3) {
+      for (const { ks } of best) ks.forEach(k => a.loose.add(k));
+      a.heap = { at: best[0].q, tol, props: at.filter(x => !best.includes(x)).map(x => x.ks) };
+    }
+    const prop = new Set([...by.values()].flat()), body = all.filter(k => !prop.has(k) && !a.loose.has(k) && !a.outer.has(k) && !isBase(v3.list[k])); if (!body.length) return;
+    for (const { ks } of at) if (!ks.some(k => a.loose.has(k)) && a.viewer.within(ks, body) < 0.5) ks.forEach(k => a.aside.add(k));
+    }
+  // Nhiều đế chiếm cùng một chỗ (Base và Base_Small): chỉ dùng một. Đế lồng vào nhau (vòng + lõi) thì không đụng nhau nên vẫn hiện cả hai.
+  function mergeBases(a, all, used) {
+    const ks = all.filter(k => isBase(v3.list[k]) && !a.setOf.has(k) && !a.groupOf.has(k)), units = [];
+    for (const k of ks) { const lk = a.lookOf.get(k); if (lk && units.some(u => u.lk === lk)) continue; units.push(lk ? { lk, ks: lk.options.get(lk.pick).ks } : { k, ks: [k] }); }
+    const len = u => bare(v3.list[u.ks[0]]).length, team = []; let any = false;
+    for (const u of units.sort((x, y) => len(x) - len(y) || x.ks[0] - y.ks[0])) { const t = team.find(t => a.dirs[t[0].ks[0]] === a.dirs[u.ks[0]] && a.viewer.solid(t[0].ks, u.ks) >= 0.5); if (t) t.push(u); else team.push([u]); }
+    // Đế cũng xuất ở giữa gốc toạ độ như đống đồ rời: đặt lại dưới chân bàn ghế, mặt đế ngang mặt đất.
+    if (a.heap && a.heap.props.length) for (const u of units) {
+      const at = a.viewer.stand(u.ks); if (!at.every((v, i) => Math.abs(v - a.heap.at[i]) < a.heap.tol)) continue;
+      a.viewer.seat(u.ks, u.lk ? [...new Set([...u.lk.options.values()].flatMap(x => x.ks))] : u.ks, a.heap.props, all.filter(k => a.setOf.has(k) && !a.outer.has(k))); any = true;
+    }
+    for (const t of team) {
+      if (t.length < 2) continue;
+      const options = new Map();
+      for (const u of t) {
+        if (!u.lk) { options.set('w' + u.k, { ks: [u.k], num: options.size, label: bare(v3.list[u.k]) }); continue; }
+        a.looks.delete(u.lk.key);
+        for (const [id, x] of u.lk.options) options.set(id === 'cut' ? 'cut' + x.ks[0] : id, { ...x, num: options.size, label: id === 'cut' ? u.lk.stem + ' cắt rời' : x.label });
+      }
+      const lk = { key: 'bases ' + t[0].ks[0], kind: 'bases', stem: 'Đế', dir: a.dirs[t[0].ks[0]], options, pick: [...options.keys()][0], settled: true };
+      a.looks.set(lk.key, lk); any = true;
+      for (const x of options.values()) x.ks.forEach(k => { a.lookOf.set(k, lk); used.add(k); });
+    }
+    return any;
+  }
+  // Bàn tay rời: (a) bộ nào đã đúc liền tay thì thôi cho mượn; (b) Hand_L_Shirt / Hand_L_UnderwearNude cùng một chỗ
+  // thì mỗi bản thân chỉ dùng một: áo nào có chữ khớp thì dùng tay đó ("NoShirt" là không có áo), còn lại dùng tay kia.
+  async function settleLimbs(a, all, ok) {
+    const limb = k => words(v3.list[k].name).some(w => LIMB.test(w)), vw = a.viewer;
+    for (const st of a.sets.values()) for (const [k, to] of st.lend) {
+      if (!limb(k) || !vw.has(k)) continue;
+      const left = [];
+      for (const q of to) {
+        const body = q === optOf(a, k) ? null : st.options.get(q).find(j => vw.has(j) && BODY.test((kindOf(v3.list[j]) || { noun: stemOf(v3.list[j]) }).noun) && vw.inside(k, j) >= 0.9);
+        if (body != null) { await sleep(0); if (!ok()) return; if (vw.covers(body, [k])[0] >= 0.5) continue; }
+        left.push(q);
+      }
+      if (left.length) st.lend.set(k, left); else st.lend.delete(k);
+    }
+    const hands = all.filter(k => limb(k) && a.setOf.has(k) && !a.lookOf.has(k)), done = new Set();
+    const tell = f => words(bare(f).replace(/(No|Without)[_\-\s]?[A-Z][a-z]+/g, '')).filter(w => w.length > 2 && !LIMB.test(w));
+    for (const k of hands) {
+      if (done.has(k)) continue;
+      const team = hands.filter(j => a.dirs[j] === a.dirs[k] && vw.overlap([k], [j]).iou >= 0.55); team.forEach(j => done.add(j));
+      const lk = team.length > 1 && [...a.looks.values()].find(l => l.dir === a.dirs[k] && /torso|body|bust|chest/i.test(l.stem)); if (!lk) continue;
+      const own = new Map(team.map(j => [j, tell(v3.list[j])])), use = new Map(team.map(j => [j, new Set()])), rest = [];
+      const score = (j, x) => own.get(j).filter(w => x.ks.some(t => tell(v3.list[t]).includes(w))).length;
+      for (const [id, x] of lk.options) { const best = team.slice().sort((p, q) => score(q, x) - score(p, x))[0]; if (score(best, x)) use.get(best).add(id); else rest.push(id); }
+      const spare = team.find(j => !use.get(j).size) ?? team[0]; rest.forEach(id => use.get(spare).add(id));
+      for (const [j, ids] of use) a.fit.set(j, new Map([[lk.key, ids]]));
+    }
   }
   // So sánh các bản thân: kèm tay đang hiện (dùng chung) vào từng bản. Số đo vẫn là của riêng bản đó.
   const LIMB = /^(fore)?(arm|hand|sleeve)s?$/;
@@ -2061,7 +2213,7 @@
   const lookUnits = lk => [...lk.options.values()].filter(o => fits(rateOf(o.ks), v3.rate))
     .map(o => ({ ks: [...o.ks, ...sharedLimbs(lk), ...fitOf(lk, o)], own: o.ks, label: o.label + (rateOf(o.ks) ? ' · ' + RATE_NAME[rateOf(o.ks)] : '') }));
   // Cả mô hình (kèm đế đang chọn) ở bản SFW và bản NSFW.
-  const rateUnits = () => ['sfw', 'nsfw'].map(m => ({ label: RATE_NAME[m], ks: [...v3.list.keys()].filter(k => wantOn(k, m)) }));
+  const rateUnits = () => ['sfw', 'nsfw'].map(m => ({ label: RATE_NAME[m], ks: [...v3.list.keys()].filter(k => wantOn(k, m) && (!v3.asm.aside.has(k) || v3.asm.forced.has(k))) }));
   const sameKs = (x, y) => x.length === y.length && x.every((k, i) => k === y[i]);
   function lookTools(lk) {
     return el('div', { class: 'look' }, el('div', { class: 'glabel', title: 'Các bản thay thế — chỉ hiện một' }, lk.kind && lk.options.has('cut') ? `${lk.stem} · nguyên khối hoặc cắt rời` : `${lk.stem} · chọn 1 trong ${lk.options.size}`),
@@ -2224,6 +2376,7 @@
   // Tải lần lượt mọi phần và đặt chung một cảnh: file tách từ cùng một mô hình
   // thường giữ nguyên vị trí, nên sẽ thấy cả figure đã ghép.
   // cmp: tải các đế trước, xong thì đặt cạnh nhau luôn.
+  const RULER = /^\d+\s*(mm|cm|inch(es)?)$|(^|[_\-\s])(ruler|scale[_\-\s]*(ref|reference))([_\-\s]|$)/i; // que thước "20cm.stl"
   async function assembleAll({ cmp = false } = {}) {
     const list = v3.list, n = list.length; if (!n) return;
     const total = list.reduce((s, f) => s + (f.size || 0), 0);
@@ -2232,12 +2385,13 @@
     $('#v3Name').textContent = `Ghép ${n} phần`;
     $('#v3Path').textContent = v3.title || '';
     $('#v3Count').textContent = '';
-    const { sets, setOf } = altSets(list);
-    const groups = variantGroups(list, setOf);
+    const arr = arrange(list), { sets, setOf } = altSets(arr.list);
+    const groups = variantGroups(arr.list, setOf);
     const groupOf = new Map(); for (const [key, ks] of groups) ks.forEach(k => groupOf.set(k, key));
     // Mặc định mỗi nhóm hiện bản có số phiên bản nhỏ nhất (v01).
     const pick = new Map([...groups].map(([key, ks]) => [key, ks.slice().sort((a, b) => verOf(list[a].name) - verOf(list[b].name) || a - b)[0]]));
-    v3.asm = { on: new Map(), rival: new Map(), hidden: new Set(), forced: new Set(), fit: new Map(), failed: new Set(), viewer: null, groups, groupOf, pick, sets, setOf, ...buildLooks(list, sets, setOf, groupOf) };
+    v3.asm = { on: new Map(), rival: new Map(), hidden: new Set(), forced: new Set(), fit: new Map(), failed: new Set(), viewer: null, groups, groupOf, pick, sets, setOf, dirs: arr.list.map(f => f.p), outer: arr.out, aside: new Set(), heap: null,
+      loose: new Set([...list.keys()].filter(k => RULER.test(bare(list[k])))), ...buildLooks(arr.list, sets, setOf, groupOf, arr.pulled) };
     markStrip('all'); v3Status('');
     $('#v3Sync').hidden = !groups.size && !list.some(f => tagOf(f.name));
     const viewer = await prepare(); if (!viewer || tok !== v3.token) return;
@@ -2318,7 +2472,10 @@
   // Nhóm = các file cùng tên gốc, trong đó có ít nhất một file mang số phiên bản (vN). File thuộc bộ thay thế không tính.
   function variantGroups(list, setOf = new Map()) {
     const by = new Map();
-    list.forEach((f, k) => { if (setOf.has(k)) return; const { key, ver } = partKey(f.name); if (!by.has(key)) by.set(key, { ks: [], ver: false }); const g = by.get(key); g.ks.push(k); if (ver != null) g.ver = true; });
+    // Head02_v1, Head02_v2, Head03_v1: các đầu khác nhau, để buildLooks gom chung một nhóm.
+    const num = f => { const m = bare(f).match(LOOK); return m && { at: (f.p || '') + '|' + stemOf(f).toLowerCase(), n: +m[2] }; }, nums = new Map();
+    for (const f of list) { const m = num(f); if (m) { if (!nums.has(m.at)) nums.set(m.at, new Set()); nums.get(m.at).add(m.n); } }
+    list.forEach((f, k) => { const m = num(f); if (setOf.has(k) || (m && WHOLE.test(stemOf(f)) && nums.get(m.at).size > 1)) return; const { key, ver } = partKey(f.name); if (!by.has(key)) by.set(key, { ks: [], ver: false }); const g = by.get(key); g.ks.push(k); if (ver != null) g.ver = true; });
     const out = new Map();
     for (const [key, g] of by) if (g.ks.length > 1 && g.ver) out.set(key, g.ks);
     return out;
@@ -2334,8 +2491,9 @@
   const ROLE = /^(bases?|props?|accessor(y|ies)|heads?|faces?|hairs?|arms?|hands?|legs?|foot|feet|torsos?|body|bodies|pelvis|breasts?|characters?|chairs?|machines?|furnitures?|fruits?|books?|weapons?|backgrounds?)$/;
   function sharedDirs(names, parentAlt) {
     const w = names.map(n => fold(n).split(/[^a-z]+/).filter(x => x.length > 1)), key = w.map(x => x.join(' '));
-    const prop = w.map((x, i) => x.some(y => /^(bases?|props?)$/.test(y)) && !nameRate(names[i]) && !x.some(y => /^(version|ver|vers|variants?)$/.test(y)));
-    return names.filter((n, i) => key.filter(x => x === key[i]).length === 1 && ((!parentAlt && w[i].length && w[i].every(x => ROLE.test(x))) || (prop[i] && prop.filter(Boolean).length === 1)));
+    // "Office Bases" và "Office Props" nằm cạnh "Office Girl": mỗi loại chỉ có một thì đều là phần chung.
+    const prop = w.map((x, i) => (!nameRate(names[i]) && !x.some(y => /^(version|ver|vers|variants?)$/.test(y)) && (x.find(y => /^(bases?|props?)$/.test(y)) || '').replace(/s$/, '')) || '');
+    return names.filter((n, i) => key.filter(x => x === key[i]).length === 1 && ((!parentAlt && w[i].length && w[i].every(x => ROLE.test(x))) || (prop[i] && prop.filter(x => x === prop[i]).length === 1)));
   }
   // Tay/chân nằm trong thư mục bản này nhưng tên ghi cho bản khác: "01 Skirt Version/Hand_L_UnderwearNude"
   // dùng cho "02 Underwears Version" và "03 Nude Version".
@@ -2343,10 +2501,16 @@
     const stem = x => x.replace(/s$/, ''), own = new Map([...options.keys()].map(o => [o, words(o).map(stem).filter(x => x.length > 3 && !STOP.has(x) && !ROLE.test(x))]));
     const lend = new Map();
     const isVer = o => /\b(version|ver)\b/i.test(o);
+    // Bộ ngoài thiếu khúc nào (chỉ có thân trên, không có váy) thì mượn khúc đó của bộ trong.
+    const part = k => { const q = kindOf(list[k]); return (q ? q.noun : stemOf(list[k])).toLowerCase(); };
+    for (const [o, ks] of options) {
+      const inner = o.endsWith(OUT) && o.slice(0, -OUT.length); if (!inner || !options.has(inner)) continue;
+      const has = new Set(ks.map(part)); for (const k of options.get(inner)) if (!has.has(part(k))) lend.set(k, [inner, o]);
+    }
     for (const [o, ks] of options) if (isVer(o)) for (const k of ks) {
       const w = words(list[k].name).map(stem); if (!w.some(x => /^(hand|arm|leg|foot|feet|sleeve)$/.test(x))) continue;
       if (own.get(o).some(x => w.includes(x))) continue;
-      const to = [...own].filter(([p, x]) => p !== o && isVer(p) && x.some(y => w.includes(y) && !own.get(o).includes(y))).map(([p]) => p);
+      const to = [...own].filter(([p, x]) => p !== o && p.endsWith(OUT) === o.endsWith(OUT) && isVer(p) && x.some(y => w.includes(y) && !own.get(o).includes(y))).map(([p]) => p);
       if (to.length) lend.set(k, to);
     }
     return lend;
@@ -2423,7 +2587,7 @@
   // Phần mới tải xong.
   function placeVariant(k) {
     const a = v3.asm; if (!a) return;
-    if (a.setOf.has(k) || a.lookOf.has(k) || (v3.rate !== 'all' && rate(k))) { setOn(k, wantOn(k)); return; }
+    if (a.loose.has(k) || a.setOf.has(k) || a.lookOf.has(k) || (v3.rate !== 'all' && rate(k))) { setOn(k, wantOn(k)); return; }
     const key = a.groupOf.get(k);
     if (key != null) {
       const want = a.pick.get(key);
@@ -2456,11 +2620,12 @@
     const lk = a.lookOf.get(k);
     if (a.cmp === 'base' && isBase(v3.list[k])) { if (a.setOf.has(k)) chooseSet(a.setOf.get(k), optOf(a, k)); else onlyBase(k); }
     else if (a.cmp && lk && a.cmp === lk.key) chooseLook(lk, lookOpt(lk, k));
-    else if (!isShown(k)) { showPart(k); refreshCompare(); }
+    else if (!isShown(k)) { if (a.cmp === 'rate' && a.aside.has(k)) a.forced.add(k); showPart(k); refreshCompare(); }
     selectPart(k);
   }
   function toggleEye(k) {
     const a = v3.asm; if (!a || !a.viewer || !a.viewer.has(k)) return;
+    if (a.cmp === 'rate' && a.aside.has(k) && !isShown(k)) a.forced.add(k);
     if (isShown(k)) {
       if (!a.forced.delete(k) || wantOn(k)) a.hidden.add(k);
       setOn(k, false); if (a.sel === k) selectPart(null);
@@ -2471,9 +2636,10 @@
   function showPart(k) {
     const a = v3.asm, key = a.groupOf.get(k);
     a.hidden.delete(k);
+    if (a.loose.has(k)) { a.forced.add(k); setOn(k, true); asmStatus(); return; }
     if (a.fit.has(k)) { if (!wantOn(k)) a.forced.add(k); setOn(k, true); asmStatus(); return; }
     if (a.lookOf.has(k) && (!a.setOf.has(k) || setPick(a.sets.get(a.setOf.get(k)), v3.rate) === optOf(a, k))) { chooseLook(a.lookOf.get(k), lookOpt(a.lookOf.get(k), k)); return; }
-    if (a.setOf.has(k)) { const sk = a.setOf.get(k), o = optOf(a, k); const now = setPick(a.sets.get(sk), v3.rate); if (now !== o && !(a.sets.get(sk).lend.get(k) || []).includes(now)) { if (a.lookOf.has(k)) a.lookOf.get(k).pick = lookOpt(a.lookOf.get(k), k); return chooseSet(sk, o); } setOn(k, true); asmStatus(); return; }
+    if (a.setOf.has(k)) { const sk = a.setOf.get(k), o = optOf(a, k); const now = setPick(a.sets.get(sk), v3.rate); if (now !== o && !(a.sets.get(sk).lend.get(k) || []).includes(now)) { if (a.lookOf.has(k)) useLook(a.lookOf.get(k), lookOpt(a.lookOf.get(k), k)); return chooseSet(sk, o); } setOn(k, true); asmStatus(); return; }
     if (key != null) {
       chooseInGroup(key, k);
       // Đồng bộ phiên bản: các nhóm khác có cùng số vN thì chuyển theo để khớp nối vừa nhau.
@@ -2505,10 +2671,10 @@
   }
   function asmStatus(extra = '') {
     const a = v3.asm; if (!a) return;
-    if (a.cmp && a.cmp !== 'base') return v3Status((extra ? extra + ' · ' : '') + (a.cmp === 'rate' ? 'So sánh cả mô hình bản SFW và NSFW' : 'So sánh các bản, bấm một bản ở cột phải để dùng') + ' · cùng một tỉ lệ · số đo: rộng × sâu × cao · Esc để quay lại');
+    if (a.cmp && a.cmp !== 'base') return v3Status((extra ? extra + ' · ' : '') + (a.cmp === 'rate' ? 'So sánh cả mô hình bản SFW và NSFW' + ([...a.aside].some(k => !a.forced.has(k) && a.on.get(k)) ? ' (đồ đứng phía ngoài tạm cất, bấm ● để hiện)' : '') : 'So sánh các bản, bấm một bản ở cột phải để dùng') + ' · cùng một tỉ lệ · số đo: rộng × sâu × cao · Esc để quay lại');
     if (a.cmp) return v3Status((extra ? extra + ' · ' : '') + 'So sánh đế, cùng một tỉ lệ · số đo: rộng × sâu × cao · bấm một đế ở cột phải để dùng đế đó · Esc để quay lại');
-    const nOff = [...a.on.values()].filter(on => !on).length;
-    v3Status([a.summary ? sizeText(a.viewer) : '', a.summary || '', extra, nOff ? `${nOff} phần đang ẩn` : '',
+    const nOff = [...a.on.values()].filter(on => !on).length, nLoose = [...a.loose].filter(k => a.on.has(k) && !a.on.get(k)).length;
+    v3Status([a.summary ? sizeText(a.viewer) : '', a.summary || '', extra, nOff ? `${nOff} phần đang ẩn${nLoose ? ` (gồm ${nLoose} thước đo và đồ rời chưa đặt chỗ)` : ''}` : '',
       'Bấm một phần (cột phải hoặc trên mô hình) để tô sáng, bấm bản đang ẩn để đổi · ● ẩn/hiện · 🔍 xem riêng'].filter(Boolean).join(' · '));
   }
   // Mở khung 3D cho cả thư mục (gồm mọi thư mục con). start: danh sách hiện ngay trong lúc dò.
